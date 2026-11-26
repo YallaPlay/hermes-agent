@@ -13,13 +13,17 @@ from tools.environments.local import _make_run_env
 _GIT_KEYS = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
 
 
+def _configure(monkeypatch, **roles):
+    monkeypatch.setattr(gi, "_read_identity_config", lambda role: roles.get(role, ("", "")))
+
+
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch):
     for key in _GIT_KEYS:
         monkeypatch.delenv(key, raising=False)
     saved_ctx = {name: var.get() for name, var in _VAR_MAP.items()}
     saved_engaged = sc._session_context_engaged
-    monkeypatch.setattr(gi, "_read_committer_config", lambda: ("Claudio", "claudio@yallaplay.com"))
+    _configure(monkeypatch, committer=("Claudio", "claudio@yallaplay.com"))
     yield
     for var, val in zip(_VAR_MAP.values(), saved_ctx.values()):
         var.set(val)
@@ -42,6 +46,35 @@ def test_non_email_owner_injects_nothing(owner):
     assert not any(k in env for k in _GIT_KEYS)
 
 
+@pytest.mark.parametrize("owner", ["", "uid:1000"])
+def test_configured_author_covers_a_session_without_an_email_owner(monkeypatch, owner):
+    _configure(monkeypatch, author=("", "mateus.mesquita@yallaplay.com"),
+               committer=("Claudio", "claudio@yallaplay.com"))
+    env = {"HERMES_SESSION_USER_ID": owner, "HERMES_SESSION_USER_NAME": "ubuntu"}
+    gi.apply_git_identity_env(env)
+    assert env["GIT_AUTHOR_NAME"] == "Mateus Mesquita"
+    assert env["GIT_AUTHOR_EMAIL"] == "mateus.mesquita@yallaplay.com"
+    assert env["GIT_COMMITTER_EMAIL"] == "claudio@yallaplay.com"
+
+
+def test_email_owner_outranks_configured_author(monkeypatch):
+    _configure(monkeypatch, author=("Profile Owner", "owner@yallaplay.com"))
+    env = {"HERMES_SESSION_USER_ID": "a@yallaplay.com"}
+    gi.apply_git_identity_env(env)
+    assert env["GIT_AUTHOR_EMAIL"] == "a@yallaplay.com"
+    assert env["GIT_AUTHOR_NAME"] == "A"
+
+
+def test_unreadable_config_injects_nothing_and_says_so(monkeypatch, caplog):
+    monkeypatch.undo()
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: 1 / 0)
+    env = {"HERMES_SESSION_USER_ID": "uid:1000"}
+    with caplog.at_level("WARNING", logger=gi.logger.name):
+        gi.apply_git_identity_env(env)
+    assert not any(key in env for key in _GIT_KEYS)
+    assert "git.author unreadable" in caplog.text
+
+
 def test_explicit_exports_win():
     env = {"HERMES_SESSION_USER_ID": "a@yallaplay.com", "GIT_AUTHOR_EMAIL": "me@x.com",
            "GIT_COMMITTER_NAME": "Me"}
@@ -51,7 +84,7 @@ def test_explicit_exports_win():
 
 
 def test_empty_committer_config_leaves_committer_to_gitconfig(monkeypatch):
-    monkeypatch.setattr(gi, "_read_committer_config", lambda: ("", ""))
+    _configure(monkeypatch)
     env = {"HERMES_SESSION_USER_ID": "a@yallaplay.com"}
     gi.apply_git_identity_env(env)
     assert env["GIT_AUTHOR_EMAIL"] == "a@yallaplay.com"
