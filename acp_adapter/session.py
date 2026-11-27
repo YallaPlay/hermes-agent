@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from hermes_constants import get_hermes_home, strip_owner_note
 from agent.context_compressor import is_compaction_summary_message
+from agent.reasoning_effort import requested_effort
 
 import copy
 import json
@@ -217,6 +218,22 @@ def _subagent_running(row: Dict[str, Any], now: Optional[float] = None) -> bool:
         return False
 
 
+def _subagent_run(row: dict[str, Any]) -> dict[str, str]:
+    """Model and reasoning effort a delegate child's row records it ran with.
+
+    A read-only client reports these; a key is absent when the row does not record it.
+    """
+    run = {}
+    if model := str(row.get("model") or "").strip():
+        run["model"] = model
+    reasoning = _parse_model_config(row.get("model_config")).get("reasoning_config")
+    if isinstance(reasoning, dict) and reasoning.get("enabled") is False:
+        run["effort"] = "none"
+    elif effort := requested_effort(reasoning):
+        run["effort"] = effort
+    return run
+
+
 def _updated_at_sort_key(value: Any) -> float:
     if isinstance(value, (int, float)):
         return float(value)
@@ -353,6 +370,8 @@ class SessionState:
     # observation. These are read-only from ACP's side: the delegate child
     # owns the row and transcript, so _persist must never write them.
     subagent: bool = False
+    # What a delegate child ran with (see ``_subagent_run``); empty for other sessions.
+    subagent_run: dict[str, str] = field(default_factory=dict)
     history: List[Dict[str, Any]] = field(default_factory=list)
     cancel_event: Any = None  # threading.Event
     is_running: bool = False
@@ -1383,6 +1402,7 @@ class SessionManager:
                 else (restored_parent_id or None)
             ),
             subagent=is_subagent,
+            subagent_run=_subagent_run(row) if is_subagent else {},
         )
         logger.info("Restored ACP session %s from DB (%d messages)", session_id, len(history))
         return state

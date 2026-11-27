@@ -4,8 +4,8 @@ from pathlib import Path
 
 from hermes_state import SessionDB
 from acp_adapter.session import (
-    _is_slack_preview, _normalize_cwd_for_compare, _parse_model_config, _session_info, _subagent_running,
-    _updated_at_sort_key,
+    _is_slack_preview, _normalize_cwd_for_compare, _parse_model_config, _session_info, _subagent_run,
+    _subagent_running, _updated_at_sort_key,
 )
 
 
@@ -79,7 +79,8 @@ def _subagent_rows(path):
 
 
 def read_subagent_transcript(path, session_id):
-    """``(messages, message_count, running)`` of a delegate child (``source='subagent'``), else ``None``.
+    """``(messages, message_count, running, run)`` of a delegate child (``source='subagent'``), else
+    ``None``; ``run`` is the model and effort its row records.
 
     The owner's ``session.resume`` refuses a child (its parent's ``delegate_task`` runs it), so
     an editor opening one from the listing reads its stored transcript, observation-only.
@@ -93,7 +94,7 @@ def read_subagent_transcript(path, session_id):
             return None
         row = dict(row)
         return (db.get_messages_as_conversation(session_id), int(row.get("message_count") or 0),
-                _subagent_running(row))
+                _subagent_running(row), _subagent_run(row))
 
 
 def catalog_sessions(path, cwd=None):

@@ -379,13 +379,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         child = await asyncio.to_thread(read_subagent_transcript, self._home / "state.db", session_id)
         if child is None:
             return None
-        messages, count, running = child
+        messages, count, running, run = child
         if self._conn:
             from acp_adapter.server import _history_replay_updates
             for update in _history_replay_updates(messages):
                 await self._conn.session_update(session_id=session_id, update=update)
         # The listing's count: the client re-replays an open tab when the two differ.
-        meta = {"isSubagent": True, "messageCount": count}
+        meta = {"isSubagent": True, "messageCount": count, "subagentRun": run}
         if running:
             meta["isRunning"] = True
         return {"field_meta": {"hermes": meta}}

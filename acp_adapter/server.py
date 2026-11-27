@@ -2384,7 +2384,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         """
         if not getattr(state, "subagent", False):
             return {}
-        meta: dict[str, Any] = {"isSubagent": True}
+        meta: dict[str, Any] = {"isSubagent": True, "subagentRun": state.subagent_run}
         try:
             from tools.delegate_tool import list_active_subagents
 

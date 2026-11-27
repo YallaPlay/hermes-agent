@@ -65,10 +65,30 @@ def test_gateway_load_session_replays_delegate_child_read_only(tmp_path):
     agent = GatewayACPAgent.__new__(GatewayACPAgent)
     agent._home, agent._conn, agent._client = tmp_path, _Editor(), _no_gateway
     resp = asyncio.run(agent.load_session(cwd=str(tmp_path), session_id='child', mcp_servers=[]))
-    assert resp.field_meta == {'hermes': {'isSubagent': True, 'messageCount': 2}}
+    assert resp.field_meta == {'hermes': {'isSubagent': True, 'messageCount': 2, 'subagentRun': {}}}
     assert {sid for sid, _ in agent._conn.updates} == {'child'}
     kinds = [getattr(u, 'session_update', None) for _, u in agent._conn.updates]
     assert 'user_message_chunk' in kinds and 'agent_message_chunk' in kinds
+
+
+def test_gateway_load_session_reports_what_a_delegate_child_ran_with(tmp_path):
+    """The observer shows the child's own model and effort, not the editor's current picks."""
+    recorded = {
+        'ran-high': ({'effort': 'high', 'enabled': True}, {'model': 'child-model', 'effort': 'high'}),
+        'ran-off': ({'enabled': False}, {'model': 'child-model', 'effort': 'none'}),
+        'ran-default': (None, {'model': 'child-model'}),
+    }
+    _seed(tmp_path / 'state.db', str(tmp_path))
+    with SessionDB(tmp_path / 'state.db') as db:
+        for sid, (reasoning, _) in recorded.items():
+            db.create_session(session_id=sid, source='subagent', parent_session_id='parent', model='child-model',
+                              model_config={'_delegate_from': 'parent', 'reasoning_config': reasoning})
+            db.append_message(sid, 'user', 'delegated goal')
+    agent = GatewayACPAgent.__new__(GatewayACPAgent)
+    agent._home, agent._conn, agent._client = tmp_path, _Editor(), _no_gateway
+    for sid, (_, run) in recorded.items():
+        resp = asyncio.run(agent.load_session(cwd=str(tmp_path), session_id=sid, mcp_servers=[]))
+        assert resp.field_meta['hermes']['subagentRun'] == run
 
 
 def test_gateway_list_sessions_marks_live_delegate_children_running(tmp_path):
