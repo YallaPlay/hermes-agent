@@ -1,10 +1,11 @@
-"""A model or reasoning pick on a session with a running turn lands for the next turn (RT-12, MP-24).
+"""A model, reasoning or edit-mode pick on a session with a running turn lands at the turn's end (RT-12, MP-24).
 
 The pick is authorized and validated when it arrives, kept durably in ``state_meta`` (latest pick
 wins, survives an owner restart), and committed through ``session.mutate``'s own writer by the
 drain at the next claim boundary, when nothing is executing. The running turn keeps its route.
 A level rides in the same slot beside the model pick and commits first, as ``apply_pending_reasoning``
 runs before a model pick: a level picked with a later model pick wins, a later level replaces it.
+An ACP edit mode (``edit_policy``) rides beside them the same way; the running turn keeps the mode it has.
 """
 import json
 import logging
@@ -51,11 +52,19 @@ def defer_pick(authority, actor, ref, params):
         if operation == 'reasoning':
             current.get('payload', {}).pop('reasoning', None)  # this level is newer than the one picked with the model
             value, picked = {**current, 'reasoning': pick}, {'effort': params['payload']['effort']}
+        elif operation == 'edit_policy':
+            from hermes_state_local import POLICY_PREFIX
+            saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + ref.session_id,)).fetchone()
+            if saved is None or json.loads(saved[0])['policy'].get('source') != 'acp':  # as prepare_edit_policy
+                raise RuntimeStoreError('invalid_params', field='payload.policy',
+                                        detail='only an ACP session has an editor edit approval policy')
+            value, picked = {**current, 'edit_policy': pick}, {'edit_approval_policy': params['payload']['policy']}
         else:
             # A level picked with this model is newer than one deferred before it, which it drops: the
             # slot never holds both, so committing the slot's level never strips the model's own.
             older = 'reasoning' in current and 'reasoning' not in params['payload']
-            value = {**pick, **({'reasoning': current['reasoning']} if older else {})}
+            value = {**pick, **({'reasoning': current['reasoning']} if older else {}),
+                     **({'edit_policy': current['edit_policy']} if 'edit_policy' in current else {})}
             picked = {'model': shown or params['payload']['model']}
         result = {'session_id': ref.session_id, 'operation': operation, 'status': 'deferred', **picked,
                   'revision': row[0], 'execution_generation': row[1]}
@@ -110,17 +119,17 @@ async def _commit(authority, ref, entry, operation):
                 'reason': operation + '_resolution_failed'}
 
 
-async def _commit_level(authority, ref, key, raw, pick):
-    """Commit the level deferred in *pick* (stored as *raw*) and drop it from the slot. Returns the
-    remaining slot value, or None when nothing is left or a worker still holds the transcript."""
+async def _commit_side(authority, ref, key, raw, pick, operation):
+    """Commit the level or edit mode deferred in *pick* (stored as *raw*) and drop it from the slot. Returns
+    the remaining slot value, or None when nothing is left or a worker still holds the transcript."""
     import asyncio
     from hermes_state_runtime import _json
-    result = await _commit(authority, ref, pick.pop('reasoning'), 'reasoning')
+    result = await _commit(authority, ref, pick.pop(operation), operation)
     if result is None:
         return None
     if result.get('status') == 'refused':
-        logger.warning('Deferred reasoning pick on %s not applied: %s', ref.session_id, result['reason'])
-    rest = _json(pick) if 'application_id' in pick else None
+        logger.warning('Deferred %s pick on %s not applied: %s', operation, ref.session_id, result['reason'])
+    rest = _json(pick) if pick else None
 
     def settle(conn):
         if rest is None:
@@ -145,10 +154,11 @@ async def apply_deferred_pick(authority, ref, live):
         return
     raw = stored[0]
     pick = json.loads(raw)
-    if 'reasoning' in pick:
-        raw = await _commit_level(authority, ref, key, raw, pick)
-        if raw is None:
-            return
+    for side in ('reasoning', 'edit_policy'):
+        if side in pick:
+            raw = await _commit_side(authority, ref, key, raw, pick, side)
+            if raw is None:
+                return
     if 'awaiting_confirm' in pick:
         if not live.reask_pick:
             return  # asked; the user's confirmed (or a newer) selection supersedes it
