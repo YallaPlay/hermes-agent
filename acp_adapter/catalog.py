@@ -7,6 +7,16 @@ from acp_adapter.session import (
     _normalize_cwd_for_compare, _parse_model_config, _session_info, _updated_at_sort_key,
 )
 
+# A Slack-bot turn is wrapped in a runtime envelope whose first user message starts with this
+# marker (the Slack runner's build_hermes_slack_prompt). Slack sessions persist as ACP sessions,
+# so this content prefix is the only reliable Slack tell.
+_SLACK_CONTEXT_PREFIX = "[Slack runtime context]"
+
+
+def _is_slack_preview(preview):
+    """True when a session's first-user-message preview marks a Slack session."""
+    return str(preview or "").lstrip().startswith(_SLACK_CONTEXT_PREFIX)
+
 
 def _store_scope(home):
     """The profile scope of *home*, a profile's folder."""
@@ -103,7 +113,8 @@ def _subagent_rows(home):
 def catalog_sessions(home, cwd=None):
     """Listed editor conversations, newest first, plus the delegate children of listed ones.
     A row's ``parent_id`` names the listed conversation it nests under (a fork's or branch's
-    origin, a child's delegator); a child carries ``subagent`` and ``running``."""
+    origin, a child's delegator); a child carries ``subagent`` and ``running``; ``slack`` marks a
+    Slack-bot original."""
     normalized = _normalize_cwd_for_compare(cwd) if cwd else None
     owners = read_local_owners(home)
     results = {}
@@ -123,7 +134,9 @@ def catalog_sessions(home, cwd=None):
             continue
         info = _session_info(sid, session_cwd, row.get("model") or "", count, row.get("title"),
                              row.get("preview"), row.get("last_active") or row.get("started_at"))
-        info.update(parent_id=_lineage_parent(row.get("model_config")))
+        parent_id = _lineage_parent(row.get("model_config"))
+        # A fork copies its parent's Slack envelope; only the original is a Slack session.
+        info.update(parent_id=parent_id, slack=not parent_id and _is_slack_preview(row.get("preview")))
         # One row per logical conversation: its most recently active segment represents it.
         held = results.get(sid)
         if held is None or _updated_at_sort_key(info.get("updated_at")) > _updated_at_sort_key(held.get("updated_at")):
@@ -157,4 +170,11 @@ def session_list_meta(row):
         # No ACP turn exists for a child, so clients take its activity dot from here.
         if row.get("running"):
             meta["isRunning"] = True
+    # Slack-bot sessions, so clients can badge them.
+    if row.get("slack"):
+        meta["slack"] = True
+    # Progress marker for a session that advances in another process (Slack bot, CLI): clients
+    # re-replay an open tab when the stored count moves.
+    if row.get("history_len") is not None:
+        meta["messageCount"] = row["history_len"]
     return meta

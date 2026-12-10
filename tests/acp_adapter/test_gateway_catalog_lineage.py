@@ -20,8 +20,11 @@ def _seed(home):
         seed_session(db, 'child', 'subagent', cwd='/elsewhere', parent_session_id='parent',
                      model_config={'_delegate_from': 'parent'})
         seed_messages(db, 'child', {'role': 'user', 'content': 'delegated goal'})
-        seed_session(db, 'fork', 'acp', cwd=cwd, model_config={'_forked_from': 'parent'})
-        seed_messages(db, 'fork', {'role': 'user', 'content': 'forked turn'})
+        seed_session(db, 'slack', 'acp', cwd=cwd)
+        seed_messages(db, 'slack', {'role': 'user', 'content': '[Slack runtime context] teammate DM'},
+                      {'role': 'assistant', 'content': 'reply'})
+        seed_session(db, 'fork', 'acp', cwd=cwd, model_config={'_forked_from': 'slack'})
+        seed_messages(db, 'fork', {'role': 'user', 'content': '[Slack runtime context] copied envelope'})
         seed_session(db, 'branch', 'acp', cwd=cwd, model_config={'_branched_from': 'parent'})
         seed_messages(db, 'branch', {'role': 'user', 'content': 'branched turn'})
         seed_session(db, 'cli-parent', 'cli', cwd=cwd)
@@ -47,18 +50,32 @@ def test_catalog_lists_delegate_children_and_fork_lineage(tmp_path):
     rows = {row['session_id']: row for row in catalog_sessions(tmp_path, str(tmp_path))}
     # A child of an unlisted parent (a CLI chat) stays out; a listed parent's child is in,
     # whatever its own cwd.
-    assert set(rows) == {'parent', 'child', 'fork', 'branch'}
+    assert set(rows) == {'parent', 'child', 'slack', 'fork', 'branch'}
     assert rows['child']['subagent'] is True and rows['child']['parent_id'] == 'parent'
-    assert rows['fork']['parent_id'] == 'parent' and rows['branch']['parent_id'] == 'parent'
+    assert rows['fork']['parent_id'] == 'slack' and rows['branch']['parent_id'] == 'parent'
     assert rows['parent']['parent_id'] is None
 
 
 def test_gateway_list_sessions_stamps_lineage_meta(tmp_path):
     _seed(tmp_path)
     meta = _listed_meta(_gateway(tmp_path), str(tmp_path))
-    assert meta['child'] == {'forkedFrom': 'parent', 'isSubagent': True}
-    assert meta['fork'] == {'forkedFrom': 'parent'} and meta['branch'] == {'forkedFrom': 'parent'}
-    assert 'forkedFrom' not in meta['parent'] and 'isSubagent' not in meta['parent']
+    assert meta['child'] == {'forkedFrom': 'parent', 'isSubagent': True, 'messageCount': 1}
+    assert meta['fork'] == {'forkedFrom': 'slack', 'messageCount': 1}
+    assert meta['branch'] == {'forkedFrom': 'parent', 'messageCount': 1}
+    assert meta['parent'] == {'messageCount': 1}
+
+
+def test_gateway_list_sessions_reports_slack_and_message_count(tmp_path):
+    """A Slack-bot original carries the badge (a fork of it copies the envelope, not the badge),
+    and every row carries the stored count the client re-replays an open tab on. The dropped
+    in-process fields (owner, activity) stay off the wire."""
+    _seed(tmp_path)
+    with _store(tmp_path) as db:
+        db.sessions.touch_activity('slack', description='tool running: terminal')
+    meta = _listed_meta(_gateway(tmp_path), str(tmp_path))
+    assert meta['slack'] == {'slack': True, 'messageCount': 2}
+    assert 'slack' not in meta['fork'] and 'slack' not in meta['parent']
+    assert not any({'owner', 'activity'} & set(row) for row in meta.values())
 
 
 def test_gateway_list_sessions_marks_live_delegate_children_running(tmp_path):
