@@ -43,6 +43,7 @@ from terminal_backends.local_pythonpath import (
 from terminal_backends.environment_session_env import (
     _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
+from terminal_backends.local_git_identity import apply_git_identity_env
 from hermes_cli._startup_fast import project_root_str
 
 
@@ -349,10 +350,11 @@ def _filter_secret_env(
 
 def _finalize_child_env(env: dict) -> dict:
     """Guards shared by every spawn surface: profile-home propagation, session-context
-    bridging, Hermes-owned PYTHONPATH + venv-marker strip, MSYS defaults, delegate_task
-    Kanban scrub. Returns the (possibly new) dict."""
+    bridging, git commit identity, Hermes-owned PYTHONPATH + venv-marker strip, MSYS defaults,
+    delegate_task Kanban scrub. Returns the (possibly new) dict."""
     _apply_profile_home(env)
     _inject_session_context_env(env)
+    apply_git_identity_env(env)
     _strip_hermes_owned_pythonpath_and_runtime_markers(env)
     strip_supervised_process_identity(env)
     _apply_windows_msys_bash_env_defaults(env)

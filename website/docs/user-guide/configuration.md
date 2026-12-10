@@ -1128,6 +1128,25 @@ You can also list gitignored files to copy into worktrees via `.worktreeinclude`
 node_modules/
 ```
 
+## Git Commit Identity
+
+Commits the agent makes in a `terminal` command can carry the person the session works for as author and the agent as committer:
+
+```yaml
+git:
+  author:
+    name: ""                  # optional; derived from the email when empty
+    email: ""                 # the person this profile belongs to
+  committer:
+    name: ""
+    email: ""
+```
+
+- **Author** is the session's user id when that is an email. Otherwise it is `git.author`. Set `git.author` in a profile that belongs to one person: a session the gateway runs usually carries the host's OS identity or a chat platform id, not an email, so without it the host's gitconfig decides and every commit is attributed to whoever configured the machine.
+- **Committer** is `git.committer` when both its name and email are set.
+
+The identity reaches child processes as `GIT_AUTHOR_*` / `GIT_COMMITTER_*`, which override repo and global gitconfig without changing them. Values a command exports itself win. With no email owner and no `git.author`, nothing is injected.
+
 ## Context Compression
 
 Hermes automatically compresses long conversations to stay within your model's context window. The compression summarizer is a separate LLM call — you can point it at any provider or endpoint.
