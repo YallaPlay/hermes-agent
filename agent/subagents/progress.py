@@ -148,9 +148,21 @@ _COMPLETION_INSTRUCTIONS = (
     "Important workspace rule: Never assume a repository lives at /workspace/... or any other container-style path "
     "unless the task/context explicitly gives that path. If no exact local path is provided, discover it first before "
     "issuing git/workdir-specific commands.\n\n"
+    "{contract}"
     "Keep your final summary tight: lead with outcomes, prefer bullet points over paragraphs, and don't replay your "
     "whole process. Your response is returned to the parent agent as a summary, and overlong summaries crowd out the "
     "parent's context window."
+)
+# A child has no user to hand back to: without this, models end turns on "I'm now running the tests" style updates
+# after real tool work and report status=completed with no deliverable. Placed before the summary-style guidance so it
+# is not read as formatting advice.
+_COMPLETION_CONTRACT = (
+    "COMPLETION CONTRACT: You have exactly one turn and no user to hand back to mid-task. "
+    "Never end on a plan or progress narration; 'validation is underway' is not a final answer. "
+    "Finish the deliverable or report the genuine blocker.\n\n"
+    "## Iteration Budget (work in batches)\n"
+    "{budget}. Independent calls issued together cost ONE iteration together. "
+    "Use execute_code for bulk fan-out and stop starting new threads when the budget is low.\n\n"
 )
 _ORCHESTRATOR_BLOCK = (
     "\n## Subagent Spawning (Orchestrator Role)\n"
@@ -176,6 +188,7 @@ _NESTED_CHILDREN_NOTE = (
 
 def _build_child_system_prompt(
     *, workspace_path: Optional[str] = None, role: str = "leaf", max_spawn_depth: int = 2, child_depth: int = 1,
+    max_iterations: Optional[int] = None,
 ) -> str:
     """Focused system prompt for a child agent. role='orchestrator' appends a delegation-capability block (modeled on
     OpenClaw's buildSubagentSystemPrompt); its depth note is literal truth grounded in the passed config so the LLM
@@ -202,7 +215,13 @@ def _build_child_system_prompt(
             _ctx_files = build_context_files_prompt(cwd=str(workspace_path), skip_soul=True)
         if _ctx_files.strip():
             parts.append(_CONTEXT_FILES_INTRO + _ctx_files.strip())
-    parts.append(_COMPLETION_INSTRUCTIONS)
+    # max_iterations is the config-wide delegation budget, the same for every sibling, so the shared prompt stays
+    # identical across a fan-out.
+    budget = (
+        f"You have a budget of {max_iterations} tool-calling iterations" if max_iterations
+        else "You have a limited budget of tool-calling iterations"
+    )
+    parts.append(_COMPLETION_INSTRUCTIONS.replace("{contract}", _COMPLETION_CONTRACT.replace("{budget}", budget)))
     if role == "orchestrator":
         child_note = _LEAF_CHILDREN_NOTE if child_depth + 1 >= max_spawn_depth else _NESTED_CHILDREN_NOTE
         parts.append(
