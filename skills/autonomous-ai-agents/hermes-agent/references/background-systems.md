@@ -8,16 +8,19 @@ here; full developer notes live in `AGENTS.md`, user-facing docs under
 
 Spawn a subagent with an isolated context + terminal session.
 
-- **Single:** `delegate_task(goal, context)`.
+- **Single:** `delegate_task(goal, context)` waits for the required result
+  in the current tool call.
 - **Batch:** `delegate_task(tasks=[{goal, ...}, ...])` runs children in
-  parallel, capped by `delegation.max_concurrent_children` (default 10).
-- **Background:** top-level calls run in the background wherever the
-  session can receive a later message: a handle returns immediately and
-  the result is posted back as a new message (the API server stores it
-  for the client's next turn). One-shot runs, cron jobs, Kanban workers,
-  stateless API requests, inline gateway chats and a call made while the
-  background pool is full wait for their children inside the call. The
-  `background` argument is ignored.
+  parallel, capped by `delegation.max_concurrent_children` (default 10),
+  and returns one consolidated result.
+- **Deferred:** `delegate_task(completion_policy="deferred")` returns a
+  background handle immediately wherever the session can receive a later
+  message; use it only when the current answer does not depend on the
+  result. The result is posted back as a new message (the API server
+  stores it for the client's next turn). One-shot runs, cron jobs, Kanban
+  workers, stateless API requests, inline gateway chats and a call made
+  while the background pool is full wait for their children inside the
+  call. The `background` argument is ignored.
 - **Nesting:** decided from depth, not per call: a child may delegate
   while depth stays below `delegation.max_spawn_depth` (default 1 =
   flat) and `delegation.orchestrator_enabled` is on.

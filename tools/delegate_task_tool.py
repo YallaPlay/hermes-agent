@@ -51,12 +51,12 @@ _DELIVERY_INDEPENDENT = (
 )
 
 _DESCRIPTION_DELIVERY = (
-    "Sessions without a later-result consumer (including one-shot CLI and cron) join parallel children "
-    "and return results in this tool call. "
-    "Otherwise runs in the background: dispatch returns live transcript paths and results re-enter "
-    "as a new message when subagents finish{delivery}. Background results are delivered only "
-    "BETWEEN your turns: finish whatever does not depend on them, then give a one-line status and END YOUR TURN. Never "
-    "wait or poll on transcripts, artifact files, or CI for a child.\n\n"
+    "Required results return in this tool call by default. Use completion_policy='deferred' only when this "
+    "answer does not need the results. Without a later-result consumer (including one-shot CLI and cron), "
+    "even deferred calls wait and return results. Otherwise deferred calls return transcript paths and "
+    "completions arrive BETWEEN turns{delivery}. Finish independent work, then END YOUR TURN. Never "
+    "wait or poll transcripts, artifacts or CI for deferred children. Use action=list/steer/stop for live "
+    "control, or action=continue for a finished child.\n\n"
 )
 _ONESHOT_DESCRIPTION_DELIVERY = "Parallel children are joined and their results return in this tool call.\n\n"
 _DESCRIPTION_HEAD = (
@@ -172,8 +172,15 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                     "delegation.max_concurrent_children. Required when spawning."
                 ),
             },
-            # `background` (bool) is also accepted — DEPRECATED, ignored: top-level
-            # delegations always run in the background. Unadvertised; do not re-add.
+            # `background` (bool) is also accepted — DEPRECATED, ignored: completion_policy decides whether a
+            # top-level model call waits or detaches. Unadvertised; do not re-add.
+            "completion_policy": _p(
+                "string",
+                "Whether this answer requires the result. 'required' (default) waits in this tool call; "
+                "'deferred' returns immediately and delivers a later completion turn. Orchestrator children "
+                "always wait for their own workers so they can synthesize the result.",
+                enum=["required", "deferred"], default="required",
+            ),
             "action": _p(
                 "string",
                 "Live control of running children: "
@@ -243,12 +250,15 @@ def adopt_session_delegation_mode(agent: Any) -> None:
 
 
 def _model_background_value(args: dict, parent_agent=None) -> bool:
-    """Background flag for the MODEL-facing dispatch path (registry fallback). Top-level delegations always run in the
-    background — the model does not choose — for single tasks and fan-out batches alike (one async unit, one
-    consolidated result); an orchestrator subagent (depth > 0) is the exception since it needs its workers' results
-    within its own turn. The live path is ``run_agent._dispatch_delegate_task``; this mirrors it for the rare case
-    the intercept is bypassed. Direct Python callers keep the synchronous default."""
-    return not getattr(parent_agent, "_delegate_depth", 0) > 0
+    """Background flag for a MODEL-sent call, shared by ``run_agent._dispatch_delegate_task`` (the live path) and
+    the registry fallback. Required results (the default) stay in the current tool call, so the parent cannot
+    finalize before evidence that may change its answer arrives; only ``completion_policy='deferred'`` detaches
+    (single tasks and fan-out batches alike: one async unit, one consolidated result). Any other value fails
+    closed to required. An orchestrator subagent (depth > 0) always waits: it needs its workers' results within its
+    own turn. Direct Python callers keep their explicit ``background`` argument."""
+    if getattr(parent_agent, "_delegate_depth", 0) > 0:
+        return False
+    return str(args.get("completion_policy") or "required").strip().lower() == "deferred"
 
 _MODEL_HIDDEN_TASK_FIELDS = {"acp_command", "acp_args"}
 

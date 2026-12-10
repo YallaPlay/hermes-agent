@@ -1,5 +1,5 @@
 {
-  "description": "Delegate reasoning-heavy, context-heavy, or parallel work to isolated subagents. Each has its own conversation, terminal and tools; only its final summary returns. Use execute_code for mechanical batches and direct calls for single tools. Children cannot ask the user questions.\n\nSessions without a later-result consumer (including one-shot CLI and cron) join parallel children and return results in this tool call. Otherwise runs in the background: dispatch returns live transcript paths and results re-enter as a new message when subagents finish (one message per call). Background results are delivered only BETWEEN your turns: finish whatever does not depend on them, then give a one-line status and END YOUR TURN. Never wait or poll on transcripts, artifact files, or CI for a child.\n\nNot durable: /stop, /new or process exit halts the whole child tree, with interrupted completions and partial output. Use cronjob or terminal(background=True, notify=True, persist_on_release=True) for durable work.\n\n- Pass all needed context, including output language, tone and style; children have no conversation history.\n- Summaries are self-reports. For external side effects, require a URL, ID or absolute path and verify the result yourself before claiming success.\n- Children return findings, not tracked-work closures; the parent applies the transition.\n- Children cannot call delegate_task, clarify, memory, or cronjob.\n- Children inherit the parent model unless pinned via delegation.provider / delegation.model in config.yaml.",
+  "description": "Delegate reasoning-heavy, context-heavy, or parallel work to isolated subagents. Each has its own conversation, terminal and tools; only its final summary returns. Use execute_code for mechanical batches and direct calls for single tools. Children cannot ask the user questions.\n\nRequired results return in this tool call by default. Use completion_policy='deferred' only when this answer does not need the results. Without a later-result consumer (including one-shot CLI and cron), even deferred calls wait and return results. Otherwise deferred calls return transcript paths and completions arrive BETWEEN turns (one message per call). Finish independent work, then END YOUR TURN. Never wait or poll transcripts, artifacts or CI for deferred children. Use action=list/steer/stop for live control, or action=continue for a finished child.\n\nNot durable: /stop, /new or process exit halts the whole child tree, with interrupted completions and partial output. Use cronjob or terminal(background=True, notify=True, persist_on_release=True) for durable work.\n\n- Pass all needed context, including output language, tone and style; children have no conversation history.\n- Summaries are self-reports. For external side effects, require a URL, ID or absolute path and verify the result yourself before claiming success.\n- Children return findings, not tracked-work closures; the parent applies the transition.\n- Children cannot call delegate_task, clarify, memory, or cronjob.\n- Children inherit the parent model unless pinned via delegation.provider / delegation.model in config.yaml.",
   "name": "delegate_task",
   "parameters": {
     "properties": {
@@ -12,6 +12,15 @@
           "steer",
           "stop",
           "continue"
+        ],
+        "type": "string"
+      },
+      "completion_policy": {
+        "default": "required",
+        "description": "Whether this answer requires the result. 'required' (default) waits in this tool call; 'deferred' returns immediately and delivers a later completion turn. Orchestrator children always wait for their own workers so they can synthesize the result.",
+        "enum": [
+          "required",
+          "deferred"
         ],
         "type": "string"
       },
