@@ -37,6 +37,7 @@ from agent.agent_init_compression_notice import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
 from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
+from agent.tool_search_surface import finalize_session_tool_surface
 from agent.agent_init_memory_provider import _memory_provider_init_kwargs, resolve_memory_provider
 from agent.agent_init_session import _publish_session_id, stand_in_interface
 from agent.think_scrubber import StreamingThinkScrubber
@@ -1926,17 +1927,14 @@ def _warn_nonagentic_hermes_model(agent):
 
 
 def _inject_context_engine_tools(agent):
-    # Context engine tool schemas (lcm_*), deduped against existing names (plugins may
-    # register the same schemas; duplicates 400 provider-side) and gated on enabled_toolsets
-    # so `platform_toolsets: telegram: []` can't leak them.
-    # Skip names that are already present — the tools.schemas.get_tool_definitions() quiet_mode cache returned a
-    # shared list pre-#17335, so a stray mutation here would poison subsequent agent inits in the same
-    # Gateway process and trip provider-side 'duplicate tool name' errors. Even with the cache fix, dedup is
-    # the right defense against plugin paths that may register the same schemas via ctx.register_tool().
-    # Mirrors the memory tools dedup above. Respect the platform's enabled_toolsets configuration (#5544):
-    # context engine tools follow the same gating pattern as memory provider tools — without the gate,
-    # `platform_toolsets: telegram: []` would still leak lcm_* tools into the tool surface and incur the
-    # same local-model latency penalty.
+    # Context engine tool schemas (lcm_*), deduped against existing names (plugins may register the same
+    # schemas; duplicates 400 provider-side) and gated on enabled_toolsets so `platform_toolsets: telegram: []`
+    # can't leak them. Skip names already present: the get_tool_definitions() quiet_mode cache returned a
+    # shared list pre-#17335, so a stray mutation would poison later agent inits in the same Gateway process and
+    # trip provider-side 'duplicate tool name' errors; dedup also defends against plugins that register the same
+    # schemas via ctx.register_tool(). Mirrors the memory tools dedup above and their #5544 toolset gate (without
+    # it lcm_* would leak into the surface at the same local-model latency cost). With Tool Search on, the caller
+    # then defers these and the memory-provider tools behind the bridge (finalize_session_tool_surface).
     agent._context_engine_tool_names: set = set()
     if (
         agent.context_compressor
@@ -2167,6 +2165,7 @@ def init_agent(
     _enforce_minimum_context(agent)
     _warn_nonagentic_hermes_model(agent)
     _inject_context_engine_tools(agent)
+    finalize_session_tool_surface(agent)  # the first live surface must equal a rebuilt one
     _init_usage_state(agent)
     _clamp_compressor_to_ollama_num_ctx(agent)
     _emit_compression_summary(agent, cs)

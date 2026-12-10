@@ -182,12 +182,14 @@ def _resolve_parked_bridge_call(
 
 def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                           enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]],
-                          ids: Optional[CallIds] = None):
+                          ids: Optional[CallIds] = None, session_local_tool_defs: Optional[list[dict[str, Any]]] = None):
     """Handle a Tool Search bridge call (tool_search / tool_describe / tool_call).
 
     None when *function_name* is not a bridge tool; ``(result, None)`` for a
     finished catalog read or error; ``(None, (name, args))`` when a validated
-    tool_call should be re-dispatched as the real tool.
+    tool_call should be re-dispatched as the real tool. ``session_local_tool_defs``
+    are the calling agent's deferred memory-provider / context-engine schemas: not in
+    the registry, so only the agent can add them to the catalog.
     """
     try:
         from tools import deferral as ts
@@ -202,16 +204,24 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                                             quiet_mode=True, skip_tool_search_assembly=True) or []
     except Exception:
         current_defs = []
+    local_defs = [td for td in session_local_tool_defs or () if isinstance(td, dict)]
+    current_names = ts.session_tool_names(current_defs)
+    local_defs = [td for td in local_defs if (td.get("function") or {}).get("name") not in current_names]
+    local_names = ts.session_tool_names(local_defs)
+    current_defs = current_defs + local_defs
     args = function_args or {}
     from tools.managed_gateway_identity import CallRef
     call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id) if ids else None
     if function_name == ts.TOOL_SEARCH_NAME:
-        return ts.dispatch_tool_search(args, current_tool_defs=current_defs, call=call), None
+        return ts.dispatch_tool_search(args, current_tool_defs=current_defs, call=call,
+                                       session_local_names=local_names), None
     if function_name == ts.TOOL_DESCRIBE_NAME:
-        return ts.dispatch_tool_describe(args, current_tool_defs=current_defs, call=call), None
+        return ts.dispatch_tool_describe(args, current_tool_defs=current_defs, call=call,
+                                         session_local_names=local_names), None
     # Session-scoped names for the error path below: a core tool stripped from this
     # session (clarify in a subagent) must not be told to "call it directly".
-    underlying_name, underlying_args, err = ts.resolve_underlying_call(args, ts.session_tool_names(current_defs))
+    underlying_name, underlying_args, err = ts.resolve_underlying_call(
+        args, ts.session_tool_names(current_defs), session_local_names=local_names)
     if err or not underlying_name:
         if parked := _resolve_parked_bridge_call(ts, args, enabled_toolsets, disabled_toolsets):
             return parked
@@ -224,6 +234,11 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     # registry; also require membership in the session-scoped catalog.
     # Session-gated GUI tools fail fast with their real reason (#120413):
     # tool_search can never surface them in this session.
+    if underlying_name in local_names:
+        # Served by the agent's memory provider / context engine, never the registry: the agent
+        # loop unwraps these before dispatch, so reaching here means a caller without that loop.
+        return tool_error(f"'{underlying_name}' is served by the session's agent and cannot be "
+                          "invoked outside its tool loop."), None
     if underlying_name not in ts.scoped_deferrable_names(current_defs):
         if parked := _resolve_parked_bridge_call(ts, args, enabled_toolsets, disabled_toolsets):
             return parked
@@ -391,7 +406,7 @@ def handle_function_call(
     skip_pre_tool_call_hook: bool = False, skip_tool_request_middleware: bool = False,
     skip_tool_execution_middleware: bool = False, tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None,
     enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
-    conversation_id: Optional[str] = None,
+    conversation_id: Optional[str] = None, session_local_tool_defs: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     """Route a tool call through hooks/middleware to the registry; returns a JSON string.
 
@@ -399,7 +414,8 @@ def handle_function_call(
     enabled_tools picks execute_code's sandbox tools (default: the process-global
     ``schemas._last_resolved_tool_names``). skip_pre_tool_call_hook: caller already fired
     it (single-fire contract). enabled/disabled_toolsets scope the Tool Search
-    bridge catalog to this session's grant (None = unrestricted).
+    bridge catalog to this session's grant (None = unrestricted); session_local_tool_defs adds
+    the agent's deferred memory-provider / context-engine tools to that catalog.
     """
     function_args = coerce_tool_args(function_name, function_args)
     if not isinstance(function_args, dict):
@@ -425,7 +441,8 @@ def handle_function_call(
     if function_name in {"tool_search", "tool_describe"}:
         _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
                                  middleware_trace=trace)
-    bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids)
+    bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids,
+                                    session_local_tool_defs)
     if bridged is not None:
         result, underlying = bridged
         if underlying is None:

@@ -1,5 +1,6 @@
 """Regression tests for memory provider selection during AIAgent init."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -204,3 +205,74 @@ def test_aiagent_reuses_handed_in_memory_manager_without_reinitializing():
     assert second._memory_manager is manager
     assert load_memory_provider.call_count == 1
     assert provider.init_session_id is None
+
+
+class ToolProvidingMemoryProvider(RecordingMemoryProvider):
+    """A provider that registers its own tools, like Mnemosyne (about 11 schemas)."""
+
+    name = "toolful"
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def get_tool_schemas(self):
+        return [{"name": f"fakemem_{verb}", "description": f"Fake memory {verb} for durable recall.",
+                 "parameters": {"type": "object", "properties": {"q": {"type": "string"}}, "required": []}}
+                for verb in ("recall", "remember")]
+
+    def handle_tool_call(self, tool_name, args, **kwargs):
+        self.calls.append((tool_name, dict(args)))
+        return json.dumps({"ok": tool_name})
+
+
+def _tool_search_agent(provider):
+    cfg = {"memory": {"provider": provider.name}, "agent": {}, "tools": {"tool_search": {"enabled": "on"}}}
+    with (
+        patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg),
+        patch("plugins.memory.load_memory_provider", return_value=provider),
+        patch("agent.model_metadata.get_model_context_length", return_value=204_800),
+        patch("agent.process_bootstrap.OpenAI"),
+    ):
+        from run_agent import AIAgent
+
+        agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", quiet_mode=True,
+                        skip_context_files=True, skip_memory=False, session_id="sess-ts")
+    agent.tool_delay = 0
+    return agent, cfg
+
+
+def _run_tool_call(agent, cfg, name, args, *, concurrent):
+    tc = SimpleNamespace(id=f"c-{name}", type="function", function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+    msg = SimpleNamespace(content="", tool_calls=[tc])
+    messages = []
+    run = agent._execute_tool_calls_concurrent if concurrent else agent._execute_tool_calls_sequential
+    with patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg):
+        run(msg, messages, "task-ts")
+    return [m for m in messages if m.get("role") == "tool"][-1]["content"]
+
+
+def test_memory_provider_tools_defer_behind_tool_search_and_stay_reachable():
+    """With Tool Search on, the provider's tools are not sent eagerly: tool_search finds them,
+    tool_call reaches the provider, and a refresh neither drops nor re-reports them."""
+    provider = ToolProvidingMemoryProvider()
+    agent, cfg = _tool_search_agent(provider)
+
+    surface = [t["function"]["name"] for t in agent.tools]
+    assert {"tool_search", "tool_describe", "tool_call"} <= set(surface)
+    assert not [n for n in surface if n.startswith("fakemem_")]
+    assert agent._memory_manager.has_tool("fakemem_recall")
+
+    for concurrent, query in ((False, "fake memory recall"), (True, "durable recall")):
+        raw = _run_tool_call(agent, cfg, "tool_search", {"queries": [query]},
+                             concurrent=concurrent)
+        assert "fakemem_recall" in raw, raw
+
+    _run_tool_call(agent, cfg, "tool_call", {"calls": [{"name": "fakemem_recall", "arguments": {"q": "x"}}]},
+                   concurrent=False)
+    assert provider.calls == [("fakemem_recall", {"q": "x"})]
+
+    from agent.tool_snapshot import refresh_agent_mcp_tools
+    with patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg):
+        assert refresh_agent_mcp_tools(agent) == set()
+    assert [t["function"]["name"] for t in agent.tools] == surface

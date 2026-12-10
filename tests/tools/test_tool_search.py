@@ -977,3 +977,39 @@ class TestDeferredCallSchemaProbe:
         }, calls)
 
         assert validate_deferred_call_args(name, {"payload": {"anything": True}}) is None
+
+
+class TestSessionLocalTools:
+    """Memory-provider and context-engine tools have no registry entry; the caller names them."""
+
+    def test_assembly_defers_named_session_local_tools(self):
+        from tools.deferral import ToolSearchConfig, assemble_tool_defs
+
+        defs = [_td("read_file", "Read a file."), _td("fakemem_recall", "Recall durable memories.")]
+        cfg = ToolSearchConfig.from_raw({"enabled": "on"})
+        eager = [t["function"]["name"] for t in assemble_tool_defs(defs, config=cfg).tool_defs]
+        assert "fakemem_recall" in eager  # unregistered and unnamed: classified core, sent eagerly
+        result = assemble_tool_defs(defs, config=cfg, session_local_names={"fakemem_recall"})
+        names = [t["function"]["name"] for t in result.tool_defs]
+        assert "fakemem_recall" not in names and {"read_file", "tool_search", "tool_call"} <= set(names)
+        assert result.deferred_count == 1
+
+    def test_resolve_underlying_call_accepts_session_local_name(self):
+        from tools.deferral import resolve_underlying_call
+
+        call = {"name": "fakemem_recall", "arguments": {"q": "x"}}
+        assert resolve_underlying_call(call, session_local_names={"fakemem_recall"}) == (
+            "fakemem_recall", {"q": "x"}, None)
+        assert resolve_underlying_call(call)[2]  # without the session's word it is refused
+
+    def test_bridge_search_and_describe_see_session_local_defs(self):
+        from tools.calls import handle_function_call
+
+        local = [_td("fakemem_recall", "Recall durable memories about the user.")]
+        found = handle_function_call("tool_search", {"queries": ["recall durable memories"]},
+                                     session_local_tool_defs=local)
+        assert "fakemem_recall" in found
+        described = json.loads(handle_function_call("tool_describe", {"names": ["fakemem_recall"]},
+                                                    session_local_tool_defs=local))
+        assert "error" not in described and "fakemem_recall" in json.dumps(described)
+        assert "fakemem_recall" not in handle_function_call("tool_search", {"queries": ["recall durable memories"]})

@@ -8,6 +8,7 @@ import threading
 from collections import OrderedDict
 from typing import Optional
 
+from agent.tool_search_surface import defer_session_local_tools, session_local_tool_names
 from tools.user_device.schema import apply_device_parameter
 
 logger = logging.getLogger("tools.mcp.client")
@@ -86,7 +87,8 @@ def _frozen_tool_names(registered: set) -> frozenset:
 
 def _publish_tool_snapshot(
     agent, new_defs: list, new_names: set, *, snapshot_generation: int, built_generation: int, selection: tuple,
-    staged_engine_names: set, content_aware: bool, prefix_registered: Optional[set]) -> Optional[set]:
+    staged_engine_names: set, content_aware: bool, prefix_registered: Optional[set],
+    deferred_local: Optional[list] = None) -> Optional[set]:
     """Single atomic read-diff-publish under ``_agent_tools_lock`` so ``added`` matches what
     was published and a stale (older-generation) rebuild can't overwrite a newer one. Returns
     the added names, or None when nothing was published (unchanged, or a newer snapshot won)."""
@@ -112,6 +114,9 @@ def _publish_tool_snapshot(
         # caller can't clobber.
         agent._tool_snapshot_generation = max(published_gen, snapshot_generation)
         agent._tool_snapshot_selection = selection
+        # The deferred session-local catalog is part of the surface even when tools[] is unchanged:
+        # a provider tool behind the bridge never shows up in the name diff below.
+        agent._session_local_tool_defs = list(deferred_local or [])
         # Same name set: nothing to publish, unless the caller is content_aware
         # (explicit reload, compaction) and the serialized schema bytes moved.
         if new_names == current and not (content_aware and _tool_defs_content_changed(agent, new_defs)):
@@ -164,6 +169,10 @@ def refresh_agent_mcp_tools(
     new_names = {_def_name(t) for t in new_defs}
     # Post-build families re-appended on LOCALS only; live attributes untouched until publish.
     staged_engine_names = _reinject_post_build_tools(agent, new_defs, new_names)
+    # Tool Search assembled before those session-local tools were re-appended: defer them now.
+    new_defs, deferred_local = defer_session_local_tools(
+        agent, new_defs, session_local_tool_names(agent, staged_engine_names), enabled, disabled)
+    new_names = {_def_name(t) for t in new_defs}
     _reinject_authorized_dynamic_tools(agent, new_defs, new_names)
     # Registry membership is read OUTSIDE ``_agent_tools_lock``: taking ``registry._lock``
     # under the tools lock would be the first nesting of the two.
@@ -182,7 +191,7 @@ def refresh_agent_mcp_tools(
     added = _publish_tool_snapshot(
         agent, new_defs, new_names, snapshot_generation=snapshot_generation, built_generation=built_generation,
         selection=tool_selection_key(enabled, disabled), staged_engine_names=staged_engine_names,
-        content_aware=content_aware, prefix_registered=prefix_registered)
+        content_aware=content_aware, prefix_registered=prefix_registered, deferred_local=deferred_local)
     backend_before = getattr(agent, "_delegation_backend", None)
     published_gen = getattr(agent, "_tool_snapshot_generation", -1)
     stale = isinstance(published_gen, int) and snapshot_generation < published_gen  # a newer snapshot won

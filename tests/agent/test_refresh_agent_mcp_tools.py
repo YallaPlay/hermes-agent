@@ -91,6 +91,8 @@ def test_refresh_preserves_memory_provider_and_context_engine_tools(monkeypatch)
         lambda **kw: [_tool("read_file"), _tool("mcp_new_server_tool")],
     )
 
+    monkeypatch.setattr("tools.deferral.load_config_readonly",
+                        lambda: types.SimpleNamespace(enabled="off", effective_defer_tools=frozenset()))
     added = _mcp_agent.refresh_agent_mcp_tools(agent)
 
     # The new MCP tool landed AND the injected families survived.
@@ -98,6 +100,43 @@ def test_refresh_preserves_memory_provider_and_context_engine_tools(monkeypatch)
     assert "memory_search" in agent.valid_tool_names   # not clobbered
     assert "lcm_grep" in agent.valid_tool_names         # not clobbered
     assert added == {"mcp_new_server_tool"}
+
+
+def test_refresh_keeps_session_local_tools_behind_tool_search(monkeypatch):
+    """With Tool Search on, a rebuild keeps the memory-provider and context-engine tools deferred
+    behind the bridge — still reachable via the agent's catalog, never dropped, never reported as
+    additions — and repeated refreshes leave the surface unchanged."""
+    agent = _agent(["read_file", "memory_search", "lcm_grep"])
+    agent._memory_manager = types.SimpleNamespace(
+        get_all_tool_schemas=lambda: [{"name": "memory_search", "description": "", "parameters": {}}])
+    agent.context_compressor = types.SimpleNamespace(
+        get_tool_schemas=lambda: [{"name": "lcm_grep", "description": "", "parameters": {}}])
+    agent._context_engine_tool_names = {"lcm_grep"}
+
+    from tools import schemas as tool_schemas
+    from agent.tool_search_surface import finalize_session_tool_surface
+    registry_tools = [_tool("read_file")]
+    monkeypatch.setattr(tool_schemas, "get_tool_definitions", lambda **kw: list(registry_tools))
+
+    finalize_session_tool_surface(agent)  # agent_init's post-injection assembly
+    init_surface = [t["function"]["name"] for t in agent.tools]
+    assert "memory_search" not in init_surface and "tool_search" in init_surface
+
+    assert _mcp_agent.refresh_agent_mcp_tools(agent) == set()  # rebuild equals the init surface
+    assert [t["function"]["name"] for t in agent.tools] == init_surface
+
+    registry_tools.append(_tool("mcp_new_server_tool"))
+    added = _mcp_agent.refresh_agent_mcp_tools(agent)
+    surface = [t["function"]["name"] for t in agent.tools]
+
+    assert added == {"mcp_new_server_tool"}
+    assert "tool_search" in surface and "tool_call" in surface
+    assert "memory_search" not in surface and "lcm_grep" not in surface
+    from agent.tool_search_surface import session_local_tool_defs
+    assert {t["function"]["name"] for t in session_local_tool_defs(agent)} == {"memory_search", "lcm_grep"}
+
+    assert _mcp_agent.refresh_agent_mcp_tools(agent) == set()
+    assert [t["function"]["name"] for t in agent.tools] == surface
 
 
 @pytest.mark.parametrize("disabled_toolset", ["memory", "all", "*"])

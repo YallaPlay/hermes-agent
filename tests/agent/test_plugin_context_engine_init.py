@@ -4,6 +4,7 @@ Regression test for #9071 — plugin engines were never initialized with
 context_length, causing the CLI status bar to show 'ctx --'.
 """
 
+import pytest
 from unittest.mock import patch
 
 from agent.context_engine import ContextEngine
@@ -67,13 +68,16 @@ def test_plugin_engine_gets_context_length_on_init():
     assert engine.threshold_tokens == int(204_800 * engine.threshold_percent)
 
 
-def test_active_context_engine_tools_survive_explicit_platform_toolsets():
-    """LCM-style recovery tools must survive saved `hermes tools` lists."""
+@pytest.mark.parametrize("tool_search", ["off", "on"])
+def test_active_context_engine_tools_survive_explicit_platform_toolsets(tool_search):
+    """LCM-style recovery tools must survive saved `hermes tools` lists: sent eagerly with Tool
+    Search off, held behind the bridge (and reachable through it) with Tool Search on."""
     engine = _ToolEngine()
     cfg = {
         "context": {"engine": "stub"},
         "platform_toolsets": {"cli": ["web", "terminal"]},
         "agent": {},
+        "tools": {"tool_search": {"enabled": tool_search}},
     }
 
     from tools.toolsets import _get_platform_tools
@@ -100,11 +104,15 @@ def test_active_context_engine_tools_survive_explicit_platform_toolsets():
             skip_memory=True,
         )
 
-    assert "stub_recover" in getattr(agent, "valid_tool_names", set())
-    assert "stub_recover" in {
-        tool.get("function", {}).get("name")
-        for tool in getattr(agent, "tools", [])
-    }
+    surface = {tool.get("function", {}).get("name") for tool in getattr(agent, "tools", [])}
+    if tool_search == "off":
+        assert "stub_recover" in getattr(agent, "valid_tool_names", set())
+        assert "stub_recover" in surface
+    else:
+        from agent.tool_executor import _tool_search_scoped_names
+
+        assert "stub_recover" not in surface and "tool_call" in surface
+        assert "stub_recover" in _tool_search_scoped_names(agent)
 
 
 def _codex_agent_kwargs():

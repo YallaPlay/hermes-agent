@@ -479,20 +479,24 @@ def session_tool_names(tool_defs: Iterable[dict[str, Any]]) -> frozenset[str]:
 
 
 def classify_tools(tool_defs: list[dict[str, Any]], defer_tools: Optional[frozenset] = None,
-                   ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                   session_local_names: Iterable[str] = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Split a tool-defs list into (visible, deferrable); bridge tools are dropped (re-added
-    after classification)."""
+    after classification). ``session_local_names`` are the session's own unregistered tools
+    (memory-provider and context-engine schemas): they defer like plugin tools, which the
+    registry-based test cannot tell because they have no registry entry."""
+    session_local = frozenset(session_local_names)
     visible: list[dict[str, Any]] = []
     deferrable: list[dict[str, Any]] = []
     for td, name in zip(tool_defs, _tool_def_names(tool_defs)):
         if name not in BRIDGE_TOOL_NAMES:
-            (deferrable if is_deferrable_tool_name(name, defer_tools) else visible).append(td)
+            deferred = name in session_local or is_deferrable_tool_name(name, defer_tools)
+            (deferrable if deferred else visible).append(td)
     return visible, deferrable
 
 
-def _deferrable_in(tool_defs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _deferrable_in(tool_defs: list[dict[str, Any]], session_local_names: Iterable[str] = ()) -> list[dict[str, Any]]:
     """Deferrable subset of pre-assembly ``tool_defs`` under the read-only user config."""
-    return classify_tools(tool_defs, load_config_readonly().effective_defer_tools)[1]
+    return classify_tools(tool_defs, load_config_readonly().effective_defer_tools, session_local_names)[1]
 
 
 def estimate_tokens_from_schemas(tool_defs: Iterable[dict[str, Any]]) -> int:
@@ -646,13 +650,15 @@ class AssemblyResult:
 
 
 def assemble_tool_defs(tool_defs: list[dict[str, Any]], *, context_length: Optional[int] = None,
-                       config: Optional[ToolSearchConfig] = None) -> AssemblyResult:
+                       config: Optional[ToolSearchConfig] = None,
+                       session_local_names: Iterable[str] = ()) -> AssemblyResult:
     """Tool-defs the model should see: passthrough when inactive, else deferrable tools
-    replaced by the three bridge tools. Idempotent — existing bridge tools are stripped first."""
+    replaced by the three bridge tools. Idempotent — existing bridge tools are stripped first.
+    ``session_local_names``: see :func:`classify_tools`."""
     config = config or load_config()
     incoming = [td for td, name in zip(tool_defs, _tool_def_names(tool_defs))
                 if name not in BRIDGE_TOOL_NAMES]
-    visible, deferrable = classify_tools(incoming, config.effective_defer_tools)
+    visible, deferrable = classify_tools(incoming, config.effective_defer_tools, session_local_names)
     connections_granted = connections_in_scope(incoming)
     if not deferrable:
         if should_activate(config, 0, context_length, connections_granted=connections_granted):
@@ -740,7 +746,8 @@ def _string_list_arg(args: dict[str, Any], key: str, *, dedupe: bool, max_items:
 
 def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[str, Any]],
                          config: Optional[ToolSearchConfig] = None,
-                         connector_search: Optional[Any] = None, call: Optional[Any] = None) -> str:
+                         connector_search: Optional[Any] = None, call: Optional[Any] = None,
+                         session_local_names: Iterable[str] = ()) -> str:
     config = config or load_config()
     queries, err = _string_list_arg(args, "queries", dedupe=False, max_items=_MAX_QUERIES_PER_CALL,
                                     retry_hint="Retry with fewer, more targeted queries.")
@@ -750,7 +757,7 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
     raw_limit = args.get("limit")
     limit = (config.search_default_limit if raw_limit is None
              else _clamped_int(raw_limit, config.search_default_limit, 1, config.max_search_limit))
-    catalog = build_catalog(_deferrable_in(current_tool_defs))
+    catalog = build_catalog(_deferrable_in(current_tool_defs, session_local_names))
     remote_entries: list[list[CatalogEntry]] = [[] for _ in queries]
     hosted_failure: Optional[str] = None
     if connections_in_scope(current_tool_defs):
@@ -797,14 +804,15 @@ def _record_search_metric(current_tool_defs: list[dict[str, Any]], *, hits: int,
 
 def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict[str, Any]],
                            config: Optional[ToolSearchConfig] = None,
-                           connector_describe: Optional[Any] = None, call: Optional[Any] = None) -> str:
+                           connector_describe: Optional[Any] = None, call: Optional[Any] = None,
+                           session_local_names: Iterable[str] = ()) -> str:
     config = config or load_config_readonly()
     names, err = _string_list_arg(
         args, "names", dedupe=True, max_items=_MAX_DESCRIBE_NAMES_PER_CALL,
         retry_hint="Retry with fewer names per call.")
     if err or names is None:
         return err or tool_error("names must be a non-empty list of strings")
-    deferrable = _deferrable_in(current_tool_defs)
+    deferrable = _deferrable_in(current_tool_defs, session_local_names)
     by_name = {name: _fn(td) for td, name in zip(deferrable, _tool_def_names(deferrable)) if name}
     remote_schemas, hosted_failure = remote_schemas_for(names, current_tool_defs, connector_describe, call=call)
 
@@ -879,6 +887,7 @@ def scope_block_reason(name: str) -> str:
 
 
 def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[Iterable[str]] = None,
+                            session_local_names: Iterable[str] = (),
                             ) -> tuple[Optional[str], dict[str, Any], Optional[str]]:
     """Parse a ``tool_call`` invocation into (underlying_name, args, error_msg).
 
@@ -897,6 +906,9 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
     through so a core tool this session cannot reach reports *unavailable* rather than
     "call it directly" — the static core list cannot tell the two apart.
 
+    ``session_local_names`` are the session's deferred memory-provider / context-engine
+    tools; they have no registry entry, so only the caller that owns them can vouch for them.
+
     On parse error, returns ``(None, {}, error_message)``.
     """
     entries, err = normalize_tool_call_entries(args)
@@ -910,6 +922,8 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
 
     name = entries[0]["name"]
     raw_args = entries[0]["arguments"]
+    if name in frozenset(session_local_names):
+        return name, raw_args, None
     unavailable = session_unavailable_error(name, session_tool_names)
     if unavailable:
         return None, {}, unavailable

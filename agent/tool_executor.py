@@ -39,6 +39,7 @@ from agent import plugin_live_notes, session_worktrees
 from agent import turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
+from agent.tool_search_surface import session_local_deferred_names
 from agent.inline_tool_executors import (
     INLINE_TOOL_EXECUTORS, InlineToolContext, apply_transform_tool_result,
     emit_on_tool_start, emit_terminal_post_tool_call, is_context_engine_tool,
@@ -381,7 +382,7 @@ def _tool_search_scoped_names(agent) -> frozenset:
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),
             disabled_toolsets=getattr(agent, "disabled_toolsets", None),
             quiet_mode=True, skip_tool_search_assembly=True,
-        ) or [])
+        ) or []) | session_local_deferred_names(agent)
     except Exception:
         return frozenset()
 
@@ -410,7 +411,8 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
         from tools import deferral as _ts
         if function_name != _ts.TOOL_CALL_NAME:
             return function_name, function_args, None
-        underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
+        underlying, underlying_args, err = _ts.resolve_underlying_call(
+            function_args, session_local_names=session_local_deferred_names(agent))
         # Connector batches keep the wrapper: scope/probe/hooks run per entry in the batch dispatcher.
         if err or not underlying or underlying == _ts.CONNECTOR_BATCH_SENTINEL:
             return function_name, function_args, None
@@ -1761,6 +1763,7 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
                 tool_request_middleware_trace=list(middleware_trace),
                 enabled_toolsets=getattr(agent, "enabled_toolsets", None),
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+                session_local_tool_defs=getattr(agent, "_session_local_tool_defs", None),
             )
 
     return _SequentialDispatch(
