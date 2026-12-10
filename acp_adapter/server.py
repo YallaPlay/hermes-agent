@@ -44,6 +44,7 @@ from agent.turn_failure_copy import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE)
 from agent.interrupt_compat import request_hard_interrupt
 from approval.context import reset_hermes_interactive_context, set_hermes_interactive_context
+from tools.todo_tool import is_todo_tool_name
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +168,7 @@ def _user_history_updates(message: dict[str, Any]):
 def _history_replay_updates(history: list[dict[str, Any]]):
     """Yield ACP session updates that reconstruct a persisted transcript, in order: user/assistant
     text (with compaction ``_meta``), assistant thoughts, and tool-call start/complete pairs
-    (``todo`` results also re-emit the plan)."""
+    (Todo tool results also re-emit the plan)."""
     active_tool_calls: dict[str, tuple[str, dict[str, Any]]] = {}
     for message in history:
         role = str(message.get("role") or "")
@@ -202,7 +203,7 @@ def _history_replay_updates(history: list[dict[str, Any]]):
             result = message.get("content")
             result_text = result if isinstance(result, str) else None
             yield build_tool_complete(tool_call_id, tool_name, result=result_text, function_args=function_args)
-            if tool_name == "todo":
+            if is_todo_tool_name(tool_name):
                 plan_update = _build_plan_update_from_todo_result(result_text)
                 if plan_update is not None:
                     yield plan_update

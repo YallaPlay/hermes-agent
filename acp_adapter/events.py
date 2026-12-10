@@ -15,6 +15,8 @@ from typing import Any, Callable, Deque, Dict
 import acp
 from acp.schema import AgentPlanUpdate, PlanEntry
 
+from tools.todo_tool import is_todo_tool_name
+
 from .tools import (
     _json_loads_maybe, build_tool_abandoned, build_tool_complete, build_tool_start, coerce_tool_args,
     make_tool_call_id,
@@ -291,7 +293,7 @@ def make_step_cb(
                 ))
                 if not queue:
                     tool_call_ids.pop(tool_name, None)
-            if tool_name == "todo" and (plan_update := _build_plan_update_from_todo_result(result)) is not None:
+            if is_todo_tool_name(tool_name) and (plan_update := _build_plan_update_from_todo_result(result)) is not None:
                 _send_update(conn, session_id, loop, plan_update)
 
     return _step
