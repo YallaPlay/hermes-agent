@@ -1,4 +1,5 @@
 """ACP historical catalog without storage initialization or an execution owner."""
+import time
 from pathlib import Path
 
 from persistence_assembly import open_persistence_reader, profile_scope, store_exists
@@ -24,7 +25,7 @@ def read_catalog_rows(home):
         expanded = SurfaceLabelReader(persistence)._expand(["acp"])
         query = (SessionQuery(sources=("acp",)) if expanded is None
                  else SessionQuery(sources=tuple(expanded[0]), local_created_sources=tuple(expanded[1])))
-        entries = persistence.sessions.list_sessions(query, SessionWindow(limit=1000))
+        entries = persistence.sessions.list_sessions(query, SessionWindow(limit=None))
         rows = [entry.as_list_row() for entry in entries]
         return {str(row["id"]): dict(row) for row in rows}
 
@@ -61,22 +62,99 @@ def logical_session_id(home, session_id):
         return _local_owners(persistence).get(root, root)
 
 
+def _lineage_parent(model_config):
+    """The display parent of a fork (main's ACP ``_forked_from``) or a gateway branch
+    (``_branched_from``), as the physical id it was taken from."""
+    meta = _parse_model_config(model_config)
+    return str(meta.get("_forked_from") or meta.get("_branched_from") or "").strip() or None
+
+
+# A delegate child persists a mid-turn heartbeat at most once per minute; a few missed beats
+# mean its worker died without ending the row.
+_SUBAGENT_LIVE_WINDOW_SECONDS = 300.0
+
+
+def _subagent_running(row, now=None):
+    """Whether a delegate child's row shows a turn in flight: an open row with a fresh activity
+    heartbeat. The child runs inside its parent's ``delegate_task`` (often in another process),
+    so the row is the only cross-process liveness signal."""
+    at = row.get("last_activity_at")
+    if row.get("ended_at") is not None or at is None:
+        return False
+    try:
+        return (now if now is not None else time.time()) - float(at) < _SUBAGENT_LIVE_WINDOW_SECONDS
+    except (TypeError, ValueError):
+        return False
+
+
+def _subagent_rows(home):
+    """Delegate children (``source='subagent'``) with at least one message, as listing rows."""
+    scope = _store_scope(home)
+    if not store_exists(scope):
+        return []
+    from persistence.conversation.sessions import SessionQuery, SessionWindow
+    with open_persistence_reader(scope.profile_dir) as persistence:
+        # A child follows its listed parent's visibility, not its own archived flag.
+        query = SessionQuery(sources=("subagent",), include_children=True, min_message_count=1,
+                             include_archived=True)
+        return [dict(entry.as_list_row()) for entry in persistence.sessions.list_sessions(query, SessionWindow(limit=None))]
+
+
 def catalog_sessions(home, cwd=None):
+    """Listed editor conversations, newest first, plus the delegate children of listed ones.
+    A row's ``parent_id`` names the listed conversation it nests under (a fork's or branch's
+    origin, a child's delegator); a child carries ``subagent`` and ``running``."""
     normalized = _normalize_cwd_for_compare(cwd) if cwd else None
     owners = read_local_owners(home)
     results = {}
+    logical = {}
     for sid, row in read_catalog_rows(home).items():
         # The listing projects a compressed chat's tip; the editor must hold the logical id.
+        physical = sid
         sid = row.get("_lineage_root_id") or sid
         sid = owners.get(sid, sid)
+        # Every physical segment of the conversation names it, so lineage taken from any
+        # segment nests under the one listed row.
+        for segment in (physical, sid, *(row.get("_lineage_ids") or ())):
+            logical[str(segment)] = sid
         count = int(row.get("message_count") or 0)
         session_cwd = row.get('cwd') or _parse_model_config(row.get("model_config")).get("cwd", ".")
         if count <= 0 or (normalized and _normalize_cwd_for_compare(session_cwd) != normalized):
             continue
         info = _session_info(sid, session_cwd, row.get("model") or "", count, row.get("title"),
                              row.get("preview"), row.get("last_active") or row.get("started_at"))
+        info.update(parent_id=_lineage_parent(row.get("model_config")))
         # One row per logical conversation: its most recently active segment represents it.
         held = results.get(sid)
         if held is None or _updated_at_sort_key(info.get("updated_at")) > _updated_at_sort_key(held.get("updated_at")):
             results[sid] = info
-    return sorted(results.values(), key=lambda row: _updated_at_sort_key(row.get("updated_at")), reverse=True)
+    for info in results.values():
+        if info["parent_id"]:
+            info["parent_id"] = logical.get(info["parent_id"], info["parent_id"])
+    # Delegate children nest under a listed parent; they inherit its visibility, not their own cwd.
+    children = []
+    for row in _subagent_rows(home):
+        parent_id = logical.get(str(row.get("parent_session_id") or ""))
+        if parent_id not in results or str(row["id"]) in results:
+            continue
+        info = _session_info(str(row["id"]), row.get("cwd") or ".", row.get("model") or "",
+                             int(row.get("message_count") or 0), row.get("title"), row.get("preview"),
+                             row.get("last_active") or row.get("started_at"))
+        info.update(parent_id=parent_id, subagent=True, running=_subagent_running(row))
+        children.append(info)
+    return sorted([*results.values(), *children],
+                  key=lambda row: _updated_at_sort_key(row.get("updated_at")), reverse=True)
+
+
+def session_list_meta(row):
+    """``session/list`` row ``_meta.hermes`` for one catalog row."""
+    meta = {}
+    # Lineage: the listed session this one nests under (a fork's origin, a child's delegator).
+    if row.get("parent_id"):
+        meta["forkedFrom"] = row["parent_id"]
+    if row.get("subagent"):
+        meta["isSubagent"] = True
+        # No ACP turn exists for a child, so clients take its activity dot from here.
+        if row.get("running"):
+            meta["isRunning"] = True
+    return meta

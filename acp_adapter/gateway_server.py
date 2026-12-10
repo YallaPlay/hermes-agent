@@ -648,13 +648,15 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     async def list_sessions(self, cursor=None, cwd=None, **kwargs):
         from acp.schema import ListSessionsResponse, SessionInfo
-        from acp_adapter.catalog import catalog_sessions
+        from acp_adapter.catalog import catalog_sessions, session_list_meta
         rows = await asyncio.to_thread(catalog_sessions, self._home, cwd)
         if cursor:
             index = next((i for i, row in enumerate(rows) if row["session_id"] == cursor), None)
             rows = [] if index is None else rows[index + 1:]
         page = [SessionInfo(session_id=row["session_id"], cwd=row["cwd"], title=row.get("title"),
-                            updated_at=row.get("updated_at")) for row in rows[:50]]
+                            updated_at=row.get("updated_at"),
+                            field_meta={"hermes": meta} if (meta := session_list_meta(row)) else None)
+                for row in rows[:50]]
         return ListSessionsResponse(sessions=page, next_cursor=page[-1].session_id if len(rows) > 50 else None)
 
     async def prompt(self, prompt, session_id, **kwargs):
