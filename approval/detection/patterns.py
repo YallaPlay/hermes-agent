@@ -1114,15 +1114,38 @@ def _interpreter_family(executable: str) -> str | None:
 
 
 def _shell_segment_tokens(segment: str, start: int) -> list[str] | None:
-    """Tokenize an already-bounded command segment. ``None`` distinguishes malformed quoting from
+    """Tokenize the simple command beginning at *start*. ``None`` distinguishes malformed quoting from
     an empty segment so callers can fail closed for a program-bearing option rather than silently
-    skip it."""
+    skip it.
+
+    ``segment`` is bounded only at top-level separators. A command start may also sit inside a
+    ``$(...)`` nested in a quoted outer word, where the suffix still holds the substitution's ``)``
+    and the outer quote; shlex then reports malformed quoting for benign commands such as
+    ``echo "$(rg -c x f)"``. Bound the inner simple command at its own first unquoted separator or
+    parenthesis first. Nested substitutions and quoted separators stay opaque via ``_scan_shell``.
+    The ``&``/``|`` of a ``2>&1``, ``<&3``, ``>|`` or ``&>`` redirection is part of the command,
+    as in ``_shell_command_segment``."""
+    end = _parser_budget.memo(_simple_command_end, segment, start)  # pure; command walkers re-ask per start
     try:
-        lexer = shlex.shlex(segment[start:], posix=True, punctuation_chars="<>")
+        lexer = shlex.shlex(segment[start:end], posix=True, punctuation_chars="<>")
         lexer.whitespace_split, lexer.commenters = True, ""
         return list(lexer)
     except ValueError:
         return None
+
+
+def _simple_command_end(segment: str, start: int) -> int:
+    """Offset of the first unquoted separator or parenthesis that ends the command at *start*."""
+    redirect_end = -1  # end of an unquoted `<`/`>`; a quoted or escaped one is a literal
+    for kind, i, j, quote in _scan_shell(segment, start, subst="uq", brace=True):
+        bare = kind == "char" and quote is None
+        if bare and ((segment[i] == "&" and (redirect_end == i or segment.startswith(">", j)))
+                     or (segment[i] == "|" and redirect_end == i and segment[i - 1] == ">")):
+            continue
+        redirect_end = j if bare and segment[i] in "<>" else -1
+        if bare and segment[i] in ";&|()\n":
+            return i
+    return len(segment)
 
 
 def _iter_top_level_shell_segments(command: str):
