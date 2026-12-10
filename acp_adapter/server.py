@@ -103,6 +103,28 @@ def _history_summary_meta(message: dict[str, Any], text: str) -> dict[str, Any] 
     return None
 
 
+def _history_timestamp_iso(message: dict[str, Any]) -> str | None:
+    """The stored row's ``timestamp`` (a ``time.time()`` epoch float) as ISO-8601 UTC, else None (a row
+    without a usable stamp: in-memory history the DB has not stamped, or a corrupt value)."""
+    raw = message.get("timestamp")
+    if not isinstance(raw, (int, float)) or isinstance(raw, bool) or raw <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(float(raw), tz=UTC).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _history_chunk_meta(message: dict[str, Any], text: str) -> dict[str, Any] | None:
+    """A replayed chunk's ``_meta``: the compaction-summary flags plus ``hermes.timestamp`` (when the row
+    was sent, which vscode-hermes shows). None when neither applies, the shape existing clients expect."""
+    meta = _history_summary_meta(message, text)
+    if timestamp := _history_timestamp_iso(message):
+        meta = meta or {"hermes": {}}
+        meta["hermes"]["timestamp"] = timestamp
+    return meta
+
+
 # role -> (chunk class, session_update tag) for history replay.
 _HISTORY_CHUNK_TYPES = {
     "user": (UserMessageChunk, "user_message_chunk"), "assistant": (AgentMessageChunk, "agent_message_chunk")
@@ -124,7 +146,7 @@ def _history_message_chunk(role: str, message: dict[str, Any]) -> UserMessageChu
     cls, session_update = _HISTORY_CHUNK_TYPES[role]
     return cls(
         session_update=session_update, content=TextContentBlock(type="text", text=text),
-        field_meta=_history_summary_meta(message, text),
+        field_meta=_history_chunk_meta(message, text),
     )
 
 
@@ -167,7 +189,7 @@ def _user_history_updates(message: dict[str, Any]):
 
 def _history_replay_updates(history: list[dict[str, Any]]):
     """Yield ACP session updates that reconstruct a persisted transcript, in order: user/assistant
-    text (with compaction ``_meta``), assistant thoughts, and tool-call start/complete pairs
+    text (with compaction and ``timestamp`` ``_meta``), assistant thoughts, and tool-call start/complete pairs
     (Todo tool results also re-emit the plan)."""
     active_tool_calls: dict[str, tuple[str, dict[str, Any]]] = {}
     for message in history:
@@ -202,7 +224,12 @@ def _history_replay_updates(history: list[dict[str, Any]]):
                 continue
             result = message.get("content")
             result_text = result if isinstance(result, str) else None
-            yield build_tool_complete(tool_call_id, tool_name, result=result_text, function_args=function_args)
+            complete = build_tool_complete(tool_call_id, tool_name, result=result_text, function_args=function_args)
+            # The tool row's stored time is when its result landed, so it stamps the completion; the
+            # start stays unstamped.
+            if timestamp := _history_timestamp_iso(message):
+                complete.field_meta = {"hermes": {"timestamp": timestamp}}
+            yield complete
             if is_todo_tool_name(tool_name):
                 plan_update = _build_plan_update_from_todo_result(result_text)
                 if plan_update is not None:

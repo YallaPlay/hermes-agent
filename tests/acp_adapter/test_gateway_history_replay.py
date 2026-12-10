@@ -57,3 +57,41 @@ async def test_load_replays_the_native_plan_for_a_stored_todo_result(monkeypatch
     plans = [u for u in updates if isinstance(u, AgentPlanUpdate)]
     assert len(plans) == 1
     assert [(e.content, e.status) for e in plans[0].entries] == [('Ship it', 'in_progress')]
+
+
+@pytest.mark.asyncio
+async def test_load_stamps_stored_row_times_on_replayed_chunks_and_tool_completions(monkeypatch):
+    """vscode-hermes reads ``_meta.hermes.timestamp`` (ISO UTC) on replayed message chunks and tool
+    completions to show when each was sent or finished. A row without a stored time stays meta-free, and the
+    stamp composes with the compaction-summary flag."""
+    from acp.schema import AgentMessageChunk, ToolCallProgress, ToolCallStart, UserMessageChunk
+    from agent.context_compressor import SUMMARY_PREFIX
+
+    def call(call_id):
+        return {'id': call_id, 'type': 'function', 'function': {'name': 'search_files', 'arguments': '{"pattern":"x"}'}}
+
+    updates = await _load(monkeypatch, [
+        {'role': 'user', 'content': 'first question', 'timestamp': 1783000000.5, 'row_id': 1},
+        {'role': 'assistant', 'content': 'first answer', 'timestamp': 1783000042.0, 'row_id': 2,
+         'tool_calls': [call('c1'), call('c2')]},
+        {'role': 'tool', 'tool_call_id': 'c1', 'content': '{}', 'timestamp': 1783000042.0, 'row_id': 3},
+        {'role': 'tool', 'tool_call_id': 'c2', 'content': '{}', 'row_id': 4},
+        {'role': 'user', 'content': 'no stamp here', 'row_id': 5},
+        {'role': 'user', 'content': SUMMARY_PREFIX + '\n\n## Active Task\nDo the thing.', 'timestamp': 1783000100.0,
+         'row_id': 6},
+    ])
+    users = [u.field_meta for u in updates if isinstance(u, UserMessageChunk)]
+    assert users == [
+        {'hermes': {'timestamp': '2026-07-02T13:46:40.500000+00:00'}},
+        None,
+        {'hermes': {'compactionSummary': True, 'timestamp': '2026-07-02T13:48:20+00:00'}},
+    ]
+    assert [u.field_meta for u in updates
+            if isinstance(u, AgentMessageChunk) and u.content.text == 'first answer'] == [
+        {'hermes': {'timestamp': '2026-07-02T13:47:22+00:00'}}]
+    assert [u.field_meta for u in updates if isinstance(u, ToolCallStart)] == [None, None]
+    completions = {u.tool_call_id: u.field_meta for u in updates if isinstance(u, ToolCallProgress)}
+    assert completions == {'c1': {'hermes': {'timestamp': '2026-07-02T13:47:22+00:00'}}, 'c2': None}
+    # The wire key the client reads.
+    stamped = next(u for u in updates if isinstance(u, ToolCallProgress))
+    assert stamped.model_dump(by_alias=True)['_meta'] == {'hermes': {'timestamp': '2026-07-02T13:47:22+00:00'}}
