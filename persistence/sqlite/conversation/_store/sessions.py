@@ -374,7 +374,8 @@ def _own_profile_name(holder: _HasDbPath) -> Optional[str]:
         parent = Path(holder.db_path).resolve().parent
         if parent == root:
             return "default"
-        is_profile_dir = parent.parent == root / "profiles"
+        # ``profiles/`` resolved too: behind a symlinked ``~/.hermes/profiles`` the store resolves outside the root.
+        is_profile_dir = parent.parent == (root / "profiles").resolve()
         if is_profile_dir and PROFILE_ID_RE.fullmatch(parent.name):
             return parent.name
     except Exception:  # health: allow BLE001 -- an underivable profile is None
