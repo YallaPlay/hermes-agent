@@ -221,6 +221,31 @@ def test_malformed_quoted_executable_payloads_fail_closed(command):
     assert description == "command parser limit or malformed executable payload"
 
 
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        # Danger inside the substitution must still be detected.
+        ('echo "$(ls; rm -rf /)"', "delete in root path"),
+        ("echo \"$(grep -P 'rm -rf /' f; rm -rf /)\"", "delete in root path"),
+        # Danger after a benign quoted substitution must still be detected.
+        ("echo \"$(grep -c 'x' f)\"; rm -rf /", "delete in root path"),
+    ],
+)
+def test_command_substitution_regions_still_fail_closed(command, expected):
+    dangerous, _, description = detect_dangerous_command(command)
+    assert dangerous is True
+    assert description == expected
+
+
+def test_quoted_pcre_grep_pattern_inside_substitution_stays_data():
+    # The quoted -P pattern is data even inside "$(...)"; the faithful
+    # quote-state variant must not reintroduce it as command text.
+    dangerous, _, description = detect_dangerous_command(
+        "echo \"$(grep -P 'rm -rf /' f)\""
+    )
+    assert dangerous is False, description
+
+
 def _time_benign_segments(count):
     command = ";".join(f"printf segment-{index}" for index in range(count))
     started = time.perf_counter()

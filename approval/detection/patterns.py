@@ -1626,6 +1626,9 @@ def _single_command_detection_variants(
     # command (only quoted newlines masked), then normalize; the leading space keeps the marker
     # from being eaten as a `\<newline>` continuation when the preceding text ends in a backslash.
     faithful = _normalize_command_for_detection(_mark_command_starts(_mask_quoted_newlines(command), marker=" \n"))
+    # The faithful quote-state variant must retain the same inert grep operands
+    # as the normalized variant, rather than reintroducing their pattern text.
+    faithful, _ = _grep_safe_detection_variant(faithful)
     if fresh(faithful):
         yield faithful
     # An escaped separator is literal text inside its word (`git push -o ci\;skip -f`), but
