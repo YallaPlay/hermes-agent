@@ -34,9 +34,23 @@ def _seed(home):
         seed_messages(db, 'cli-child', {'role': 'user', 'content': 'cli delegation'})
 
 
-def _gateway(home):
+class _Editor:
+    def __init__(self):
+        self.updates = []
+
+    async def session_update(self, session_id, update, **kwargs):
+        self.updates.append((session_id, update))
+
+
+async def _no_gateway():
+    raise AssertionError('a delegate child must not reach the owner')
+
+
+def _gateway(home, *, editor=False):
     agent = GatewayACPAgent.__new__(GatewayACPAgent)
     agent._home = home
+    if editor:
+        agent._conn, agent._client = _Editor(), _no_gateway
     return agent
 
 
@@ -93,6 +107,25 @@ def test_gateway_list_sessions_marks_live_delegate_children_running(tmp_path):
     assert meta['live'].get('isRunning') is True
     assert 'isRunning' not in meta['ended'] and 'isRunning' not in meta['stale']
     assert 'isRunning' not in meta['parent']
+    loaded = asyncio.run(_gateway(tmp_path, editor=True).load_session(
+        cwd=str(tmp_path), session_id='live', mcp_servers=[]))
+    assert loaded.field_meta['hermes']['isRunning'] is True
+
+
+def test_gateway_load_session_replays_delegate_child_read_only(tmp_path):
+    """A listed child opens observation-only from its stored transcript. The owner's
+    ``session.resume`` refuses children, which surfaced as ``Internal error`` in the editor."""
+    _seed(tmp_path)
+    with _store(tmp_path) as db:
+        seed_messages(db, 'child', {'role': 'assistant', 'content': 'child progress'})
+    agent = _gateway(tmp_path, editor=True)
+    resp = asyncio.run(agent.load_session(cwd=str(tmp_path), session_id='child', mcp_servers=[]))
+    assert resp.field_meta == {'hermes': {'isSubagent': True, 'messageCount': 2, 'subagentRun': {}}}
+    assert {sid for sid, _ in agent._conn.updates} == {'child'}
+    kinds = [getattr(u, 'session_update', None) for _, u in agent._conn.updates]
+    assert 'user_message_chunk' in kinds and 'agent_message_chunk' in kinds
+    # A child is never adopted, so the editor cannot prompt it.
+    assert 'child' not in getattr(agent, '_snapshots', {})
 
 
 def test_gateway_list_sessions_honours_archive_filters(tmp_path):

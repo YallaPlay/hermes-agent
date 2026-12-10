@@ -111,6 +111,42 @@ def _subagent_rows(home):
         return [dict(entry.as_list_row()) for entry in persistence.sessions.list_sessions(query, SessionWindow(limit=None))]
 
 
+def _subagent_run(row):
+    """Model and reasoning effort a delegate child's row records it ran with; a key is absent
+    when the row does not record it."""
+    from agent.reasoning_effort import requested_effort
+    run = {}
+    if model := str(row.get("model") or "").strip():
+        run["model"] = model
+    reasoning = _parse_model_config(row.get("model_config")).get("reasoning_config")
+    if isinstance(reasoning, dict) and reasoning.get("enabled") is False:
+        run["effort"] = "none"
+    elif effort := requested_effort(reasoning):
+        run["effort"] = effort
+    return run
+
+
+def read_subagent_transcript(home, session_id):
+    """``(messages, message_count, running, run)`` of a delegate child (``source='subagent'``),
+    else ``None``; ``run`` is the model and effort its row records.
+
+    The owner's ``session.resume`` refuses a child (its parent's ``delegate_task`` runs it), so an
+    editor opening one from the listing reads its stored transcript, observation-only.
+    """
+    scope = _store_scope(home)
+    if not store_exists(scope):
+        return None
+    from persistence.conversation.messages import ConversationRequest
+    with open_persistence_reader(scope.profile_dir) as persistence:
+        record = persistence.sessions.get(session_id)
+        if record is None or record.source != "subagent":
+            return None
+        row = record.as_session_row()
+        messages = [m.as_openai_message() for m in persistence.messages.read_conversation(
+            session_id, ConversationRequest())]
+    return messages, int(row.get("message_count") or 0), _subagent_running(row), _subagent_run(row)
+
+
 def catalog_sessions(home, cwd=None, *, include_archived=False, archived_only=False):
     """Listed editor conversations, newest first, plus the delegate children of listed ones.
     A row's ``parent_id`` names the listed conversation it nests under (a fork's or branch's
