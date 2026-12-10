@@ -84,6 +84,7 @@ def _unregister_subagent(subagent_id: str, *, agent: Any = None, stopping: bool 
                 owners.add(owner_sid)
         retained["ancestor_owner_session_ids"] = owners
         retained["state"] = "stopping" if stopping else "resumable"
+        retained["finished_at"] = time.time()
         _recent_subagents[sid] = retained
         resume = _resume_spec(record)
         if resume is not None:
@@ -324,16 +325,36 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
         return tool_error(f"action='{action}' requires subagent_id (from the spawn dispatch response or action='list').")
     with _active_subagents_lock:
         record = _active_subagents.get(sid)
-    if record is None and action == "stop":
-        from agent.subagents.auto_resume import dismiss
-        dismissed = dismiss(parent_agent, sid)
-        if dismissed == "dismissed":  # not running, waiting to resume: it never resumes, its pin is released
-            return json.dumps({"action": "stop", "subagent_id": sid, "status": "dismissed",
-                               "note": "It will not resume automatically; its worktree is no longer kept."})
-        if dismissed == "recorded":  # this conversation's own continue holds it and has not started it yet
-            return json.dumps({"action": "stop", "subagent_id": sid, "status": "stop_recorded",
-                               "note": "Your continue of it is starting: if that continue is refused it ends "
-                                       "stopped and never resumes automatically; if it starts, stop it again."})
+        recent = _recent_subagents.get(sid)
+    if record is None:
+        # health: allow PLC0415 -- auto_resume imports this module; same lazy import as _list_payload's
+        from agent.subagents.auto_resume import dismiss, waiting_entries
+        if action == "stop":
+            dismissed = dismiss(parent_agent, sid)
+            if dismissed == "dismissed":  # not running, waiting to resume: it never resumes, its pin is released
+                return json.dumps({"action": "stop", "subagent_id": sid, "status": "dismissed",
+                                   "note": "It will not resume automatically; its worktree is no longer kept."})
+            if dismissed == "recorded":  # this conversation's own continue holds it and has not started it yet
+                return json.dumps({"action": "stop", "subagent_id": sid, "status": "stop_recorded",
+                                   "note": "Your continue of it is starting: if that continue is refused it ends "
+                                           "stopped and never resumes automatically; if it starts, stop it again."})
+        if recent is not None and _owns_subagent_record(recent, parent_agent):
+            # Idempotent on a finished owned child, after the durable stop/resume control paths: the model asked
+            # about a run it already has a result for. An error here only triggers a steer/list/steer retry chain.
+            if recent.get("state") == "stopping":
+                return json.dumps({"action": action, "subagent_id": sid, "status": "stopping",
+                                   "note": "This child's run ended; its cleanup is still finishing. Its result "
+                                           "will return when cleanup completes."})
+            waiting = next((entry for entry in waiting_entries(parent_agent) if entry["subagent_id"] == sid), None)
+            if waiting is not None:
+                return json.dumps({"action": action, **waiting}, ensure_ascii=False)
+            return json.dumps({
+                "action": action, "subagent_id": sid, "status": "finished",
+                "finished_at": recent.get("finished_at"), "goal": recent.get("goal"),
+                "note": "This child's run already finished. Read its result from this tool call or the completion "
+                        "message (which may still be pending). Use action='continue' with this subagent_id for "
+                        "follow-up work instead of steering or stopping the finished run.",
+            }, ensure_ascii=False)
     if record is None or not _owns_subagent_record(record, parent_agent):
         return tool_error(
             f"No live subagent '{sid}' in this conversation's spawn tree. It "

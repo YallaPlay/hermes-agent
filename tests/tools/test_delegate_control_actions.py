@@ -170,6 +170,75 @@ def test_steer_closed_acceptance_is_refused():
         _unregister_subagent("sid-ctl-steer-4")
 
 
+@pytest.mark.parametrize("action", ["steer", "stop"])
+def test_control_on_finished_owned_child_reports_finished_not_error(action):
+    import agent.subagents.registry as reg
+
+    parent = _StubParent()
+    parent.session_id = "sess-ctl-fin-1"
+    child = _StubChild(parent)
+    _register("sid-ctl-fin-1", child, owner_agent_session_id="sess-ctl-fin-1")
+    _unregister_subagent("sid-ctl-fin-1")  # child finished; only the retained record remains
+    try:
+        out = json.loads(_handle_control_action(action, "sid-ctl-fin-1", "late words", parent))
+        assert "error" not in out
+        assert out["status"] == "finished"
+        assert out["subagent_id"] == "sid-ctl-fin-1"
+        assert out["goal"] == "test goal"
+        assert isinstance(out["finished_at"], float)
+        assert "action='continue'" in out["note"]
+        assert child.steered == []
+    finally:
+        reg._recent_subagents.pop("sid-ctl-fin-1", None)
+
+
+def test_control_on_owned_child_still_cleaning_up_reports_stopping():
+    import agent.subagents.registry as reg
+
+    parent = _StubParent()
+    parent.session_id = "sess-ctl-fin-3"
+    _register("sid-ctl-fin-3", _StubChild(parent), owner_agent_session_id="sess-ctl-fin-3")
+    _unregister_subagent("sid-ctl-fin-3", stopping=True)
+    try:
+        out = json.loads(_handle_control_action("steer", "sid-ctl-fin-3", "late words", parent))
+        assert out["status"] == "stopping" and "error" not in out
+    finally:
+        reg._recent_subagents.pop("sid-ctl-fin-3", None)
+
+
+def test_control_on_owned_child_waiting_to_resume_reports_its_wait(monkeypatch):
+    from agent.subagents import auto_resume
+    import agent.subagents.registry as reg
+
+    parent = _StubParent()
+    parent.session_id = "sess-ctl-fin-4"
+    _register("sid-ctl-fin-4", _StubChild(parent), owner_agent_session_id="sess-ctl-fin-4")
+    _unregister_subagent("sid-ctl-fin-4")
+    waiting = {"subagent_id": "sid-ctl-fin-4", "goal": "test goal", "status": "waiting_to_resume",
+               "next_attempt_at": None, "auto_attempts": 0, "note": "resumes automatically"}
+    monkeypatch.setattr(auto_resume, "waiting_entries", lambda _parent: [waiting])
+    try:
+        out = json.loads(_handle_control_action("steer", "sid-ctl-fin-4", "late words", parent))
+        assert out == {"action": "steer", **waiting}
+    finally:
+        reg._recent_subagents.pop("sid-ctl-fin-4", None)
+
+
+def test_control_on_finished_foreign_child_is_still_refused():
+    import agent.subagents.registry as reg
+
+    parent = _StubParent()
+    parent.session_id = "sess-ctl-fin-mine"
+    foreign = _StubChild(_StubParent())
+    _register("sid-ctl-fin-2", foreign, owner_agent_session_id="sess-ctl-fin-theirs")
+    _unregister_subagent("sid-ctl-fin-2")
+    try:
+        out = _handle_control_action("steer", "sid-ctl-fin-2", "hijack", parent)
+        assert "No live subagent" in out
+    finally:
+        reg._recent_subagents.pop("sid-ctl-fin-2", None)
+
+
 # ---------------------------------------------------------------------------
 # action='stop'
 # ---------------------------------------------------------------------------
