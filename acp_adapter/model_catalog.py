@@ -248,9 +248,10 @@ class _ModelCatalog:
                 self.add(named_slug, named_model, named_model, " • ".join(part for part in parts if part))
 
 
-def build_model_state(model: str, provider: str, base_url: str) -> SessionModelState | None:
+def build_model_state(model: str, provider: str, base_url: str, *, force_refresh: bool = False) -> SessionModelState | None:
     """Picker state from the shared inventory + named endpoints; ``None`` when nothing is listable
-    (caller falls back to a single current-model row). Raises on inventory failure."""
+    (caller falls back to a single current-model row). Raises on inventory failure. ``force_refresh``
+    re-fetches the provider catalogs past the inventory cache."""
     from hermes_cli.codex_models import codex_model_requires_account_discovery
     from hermes_cli.inventory import build_models_payload, load_picker_context
     from hermes_cli.models import normalize_provider, provider_label
@@ -261,7 +262,7 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     )
     payload = build_models_payload(
         context, explicit_only=True, include_unconfigured=False, picker_hints=False,
-        canonical_order=True, pricing=False, capabilities=False, refresh=False,
+        canonical_order=True, pricing=False, capabilities=False, refresh=force_refresh,
         probe_custom_providers=False, probe_current_custom_provider=False, max_models=ACP_MAX_MODELS_PER_PROVIDER,
     )
 

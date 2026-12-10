@@ -310,6 +310,9 @@ class SessionAccountUsage(Result):
     nous_lines: list[str] = []
     nous_route: bool
     nous_usage: NousUsageDollars | None = None
+    # The route's plan-limit snapshot as data (``agent.account_usage.account_usage_wire``), for the ACP
+    # ``_x/accountUsage`` bridge; absent when the route has no usage endpoint.
+    snapshot: dict[str, JsonValue] | None = None
 
 
 canonical_method("session.account_usage", params=SessionAccountUsageParams, result=SessionAccountUsage,

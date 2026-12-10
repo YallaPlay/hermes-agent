@@ -384,7 +384,7 @@ async def account_usage(connection, ref, params):
     the provider's plan limits, then the Nous section whenever Nous is signed in (``nous_usage_view``), with
     the same read's dollar model on a Nous route (``nous_usage``: the classic CLI's two-bar block)."""
     import asyncio
-    from agent.account_usage import account_limit_lines
+    from agent.account_usage import account_limits
     from agent.account_usage_nous import nous_usage_view
     from agent.billing_usage import usage_model_wire
     from agent.billing_links import is_nous_inference_route
@@ -403,11 +403,12 @@ async def account_usage(connection, ref, params):
             except AuthError:  # signed out: no route to report limits or a Nous balance for
                 route = {}
             provider, base_url = route.get("provider") or "", route.get("base_url") or ""
-            lines = account_limit_lines(provider, base_url=base_url or None, api_key=route.get("api_key"))
+            lines, snapshot = account_limits(provider, base_url=base_url or None, api_key=route.get("api_key"))
             nous_route = is_nous_inference_route(provider, base_url)
             nous, usage = nous_usage_view(nous_route=nous_route, credits_state=credits_state)
         dollars = usage_model_wire(usage)
-        return {"lines": lines, "nous_lines": nous, "nous_route": nous_route} | ({"nous_usage": dollars} if dollars else {})
+        return ({"lines": lines, "nous_lines": nous, "nous_route": nous_route} | ({"nous_usage": dollars} if dollars else {})
+                | ({"snapshot": snapshot} if snapshot else {}))
     return await asyncio.to_thread(fetch)
 
 

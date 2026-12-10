@@ -38667,6 +38667,19 @@
               }
             ],
             "default": null
+          },
+          "snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Snapshot"
           }
         },
         "required": [

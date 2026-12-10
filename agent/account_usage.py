@@ -141,10 +141,30 @@ def account_limit_lines(provider: Optional[str], *, base_url: Optional[str] = No
                         markdown: bool = False) -> list[str]:
     """``/usage``'s provider plan-limits block on every surface: the built-in fetcher, else the plugin
     profile's ``fetch_account_usage`` hook (Claude plan limits on DirectSDK). [] when there is none."""
+    return account_limits(provider, base_url=base_url, api_key=api_key, markdown=markdown)[0]
+
+
+def account_limits(provider: Optional[str], *, base_url: Optional[str] = None, api_key: Optional[str] = None,
+                   markdown: bool = False) -> tuple[list[str], Optional[dict[str, Any]]]:
+    """``account_limit_lines`` and, from the same fetch, the snapshot as wire data (``account_usage_wire``)."""
     if not provider:
-        return []
-    return render_account_usage_lines(fetch_account_usage(provider, base_url=base_url, api_key=api_key),
-                                      markdown=markdown)
+        return [], None
+    snapshot = fetch_account_usage(provider, base_url=base_url, api_key=api_key)
+    return render_account_usage_lines(snapshot, markdown=markdown), account_usage_wire(snapshot)
+
+
+def account_usage_wire(snapshot: Optional[AccountUsageSnapshot]) -> Optional[dict[str, Any]]:
+    """An available snapshot as JSON data (ISO timestamps), the shape the ACP ``accountUsage`` bridge maps;
+    None when there is nothing to show."""
+    if snapshot is None or not snapshot.available:
+        return None
+    return {
+        "provider": snapshot.provider, "plan": snapshot.plan, "fetched_at": snapshot.fetched_at.isoformat(),
+        "windows": [{"label": w.label, "used_percent": w.used_percent,
+                     "reset_at": w.reset_at.isoformat() if w.reset_at else None, "detail": w.detail}
+                    for w in snapshot.windows],
+        "details": list(snapshot.details),
+    }
 
 
 def _render_usage_window_lines(snapshot: AccountUsageSnapshot) -> list[str]:

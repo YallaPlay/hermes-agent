@@ -5154,6 +5154,7 @@ export interface SessionAccountUsage {
   nous_lines?: string[]
   nous_route: boolean
   nous_usage?: NousUsageDollars | null
+  snapshot?: Record<string, unknown> | null
 }
 /** ``agent.billing_usage.UsageModel`` in numbers: the classic CLI's two-bar Nous balance block. */
 export interface NousUsageDollars {
