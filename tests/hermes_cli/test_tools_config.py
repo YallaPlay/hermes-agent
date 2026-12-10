@@ -111,6 +111,27 @@ def test_explicit_empty_gateway_platform_toolsets_keep_mcp_controls():
     ) == {"terminal", "alpha", "beta"}
 
 
+@pytest.mark.parametrize("platform", ["cli", "email"])
+def test_explicit_empty_platform_toolsets_exclude_new_plugin_toolsets(monkeypatch, platform):
+    """``platform_toolsets.<p>: []`` means no tools, including a plugin toolset discovered after the
+    last save (absent from ``known_plugin_toolsets``); a non-empty list still auto-enables it."""
+    import tools.toolsets as _ts
+
+    monkeypatch.setattr(_ts, "_plugin_toolset_view", lambda: ({"a2a", "fresh_plugin"}, {}))
+    # The store-review-drafter profile's shape: an empty list plus the plugins known at its last save.
+    config = {
+        "mcp_servers": {},
+        "platform_toolsets": {platform: []},
+        "known_plugin_toolsets": {platform: ["a2a", "development", "spotify"]},
+    }
+    assert _get_platform_tools(config, platform) == set()
+
+    config["platform_toolsets"][platform] = ["terminal"]
+    enabled = _get_platform_tools(config, platform)
+    assert "fresh_plugin" in enabled
+    assert "a2a" not in enabled
+
+
 def test_scalar_platform_toolsets_fall_back_to_platform_default():
     """A non-list platform value is ignored by the resolver."""
     config = {"platform_toolsets": {"cli": "bogus"}}
