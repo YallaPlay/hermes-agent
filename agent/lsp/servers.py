@@ -442,6 +442,34 @@ _DENO_EXCLUDES = ["deno.json", "deno.jsonc"]
 _root_typescript = _markers_root(_JS_MARKERS, _DENO_EXCLUDES)
 
 
+def _root_csharp(file_path: str, workspace: str) -> Optional[str]:
+    # .sln/.csproj have project-specific names, so nearest_root's exact-name
+    # matching cannot find them. Unity projects are deliberately gated off: their
+    # generated project files are stale or absent in headless checkouts.
+    try:
+        cur = os.path.dirname(os.path.abspath(file_path))
+    except (OSError, ValueError):
+        return None
+    ceiling = os.path.dirname(workspace) if workspace else None
+    fallback: Optional[str] = None
+    for _ in range(64):
+        if os.path.exists(os.path.join(cur, "ProjectSettings", "ProjectVersion.txt")):
+            return None
+        try:
+            entries = os.listdir(cur)
+        except OSError:
+            entries = []
+        if any(e.endswith((".sln", ".slnx")) and not e.startswith("._") for e in entries):
+            return cur
+        if fallback is None and (any(e.endswith(".csproj") for e in entries) or "global.json" in entries):
+            fallback = cur
+        parent = os.path.dirname(cur)
+        if parent == cur or (ceiling and cur == ceiling):
+            break
+        cur = parent
+    return fallback or (workspace or None)
+
+
 def _server(server_id: str, extensions: tuple[str, ...], description: str, *,
             markers: Optional[Sequence[str]] = None, excludes: Sequence[str] = (),
             resolve_root: Optional[_RootFn] = None, build_spawn: Optional[_SpawnFn] = None,
@@ -489,6 +517,8 @@ SERVERS: list[ServerDef] = [
     _server("clangd", (".c", ".cpp", ".cc", ".cxx", ".h", ".hh", ".hpp", ".hxx"), "C/C++ — clangd",
             markers=["compile_commands.json", "compile_flags.txt", ".clangd"],
             args=("--background-index", "--clang-tidy"), install_pkg="clangd"),
+    _server("csharp-ls", (".cs", ".csx"), "C# — csharp-ls (Roslyn-based)", resolve_root=_root_csharp,
+            install_pkg="csharp-ls"),
     _server("bash-language-server", (".sh", ".bash", ".zsh", ".ksh"), "Bash — bash-language-server", build_spawn=_spawn_bash_ls),
     _server("yaml-language-server", (".yaml", ".yml"), "YAML — yaml-language-server",
             args=("--stdio",), install_pkg="yaml-language-server"),

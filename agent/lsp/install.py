@@ -69,6 +69,7 @@ INSTALL_RECIPES: dict[str, dict[str, Any]] = {
     "intelephense": _npm("intelephense@1.18.5", "intelephense"),
     "dockerfile-language-server-nodejs": _npm("dockerfile-language-server-nodejs@0.15.0", "docker-langserver"),
     "gopls": _recipe("go", "golang.org/x/tools/gopls@v0.24.0", "gopls"),
+    "csharp-ls": _recipe("dotnet", "csharp-ls@0.28.0", "csharp-ls"),
     # Manual: rust-analyzer (via rustup) and clangd (ships with LLVM) are far too
     # heavy to bootstrap; LuaLS is platform-specific GitHub release binaries.
     "rust-analyzer": _manual("rust-analyzer"),
@@ -303,6 +304,28 @@ def _install_go(pkg: str, bin_name: str) -> Optional[str]:
     return None
 
 
+def _install_dotnet(pkg: str, bin_name: str) -> Optional[str]:
+    """Install a .NET global tool into a Hermes-owned tool directory."""
+    dotnet = shutil.which("dotnet")
+    if dotnet is None:
+        logger.info("[install] cannot install %s: dotnet not on PATH", pkg)
+        return None
+    staging = hermes_lsp_bin_dir().parent / "dotnet-tools"
+    staging.mkdir(parents=True, exist_ok=True)
+    logger.info("[install] dotnet tool install %s (tool-path=%s)", pkg, staging)
+    package, _, version = pkg.partition("@")
+    cmd = [dotnet, "tool", "install", "--tool-path", str(staging), package]
+    if version:
+        cmd.extend(["--version", version])
+    if not _run_installer("dotnet", pkg, cmd, timeout=300):
+        return None
+    found = _first_existing(staging / bin_name)
+    if found is not None:
+        return _link_into_bin(found)
+    logger.warning("[install] dotnet install for %s succeeded but bin %s not found", pkg, bin_name)
+    return None
+
+
 def _install_pip(pkg: str, bin_name: str) -> Optional[str]:
     """Provision a Python server in its own PM-managed environment."""
     try:
@@ -318,6 +341,7 @@ def _install_pip(pkg: str, bin_name: str) -> Optional[str]:
 _INSTALLERS: dict[str, Callable[[dict[str, Any], str], Optional[str]]] = {
     "npm": lambda r, b: _install_npm(r["pkg"], b, extra_pkgs=r.get("extra_pkgs") or []),
     "go": lambda r, b: _install_go(r["pkg"], b),
+    "dotnet": lambda r, b: _install_dotnet(r["pkg"], b),
     "pip": lambda r, b: _install_pip(r["pkg"], b),
 }
 

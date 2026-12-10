@@ -127,7 +127,8 @@ def test_every_auto_install_spec_is_an_exact_version():
 
     from agent.lsp.install import INSTALL_RECIPES
 
-    exact = {"npm": r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", "go": r"v\d+\.\d+\.\d+", "pip": r"\d+\.\d+\.\d+"}
+    exact = {"npm": r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", "go": r"v\d+\.\d+\.\d+", "pip": r"\d+\.\d+\.\d+",
+             "dotnet": r"\d+\.\d+\.\d+"}
     floating = []
     for key, recipe in INSTALL_RECIPES.items():
         if recipe["strategy"] == "manual":
