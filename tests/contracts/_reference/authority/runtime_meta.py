@@ -111,9 +111,12 @@ class RuntimeMetaMixin:
             if pick.operation == "reasoning":
                 current.get("payload", {}).pop("reasoning", None)
                 value, picked = {**current, "reasoning": entry}, {"effort": pick.payload["effort"]}
+            elif pick.operation == "edit_policy":
+                value, picked = {**current, "edit_policy": entry}, {"edit_approval_policy": pick.payload["policy"]}
             else:
                 older = "reasoning" in current and "reasoning" not in pick.payload
-                value = {**entry, **({"reasoning": current["reasoning"]} if older else {})}
+                value = {**entry, **({"reasoning": current["reasoning"]} if older else {}),
+                         **({"edit_policy": current["edit_policy"]} if "edit_policy" in current else {})}
                 picked = {"model": pick.shown or pick.payload["model"]}
             result = {"session_id": session_id, "operation": pick.operation, "status": "deferred", **picked,
                       "revision": runtime["revision"], "execution_generation": runtime["generation"]}

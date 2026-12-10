@@ -206,7 +206,7 @@ def _commit_policy(repo: Any, session_id: str, prepared: PreparedMutation | None
 
 
 def _model(repo: Any, session_id: str, payload: Mapping[str, Any], prepared: PreparedMutation | None) -> tuple[set[str], dict[str, Any]]:
-    """The model handler: the target row takes the chosen model and provider; a deferred pick keeps only its reasoning level, dropped when the payload sets one."""
+    """The model handler: the target row takes the chosen model and provider; a deferred pick keeps only its reasoning level, dropped when the payload sets one, and its edit mode."""
     snapshot, generation = _commit_policy(repo, session_id, prepared)
     chosen = prepared.values["policy"]
     model, config = chosen["model"], json.loads(chosen["config_json"])["model"]
@@ -215,17 +215,15 @@ def _model(repo: Any, session_id: str, payload: Mapping[str, Any], prepared: Pre
     row["model_config"] = {**(row.get("model_config") or {}), "provider": config["provider"]}
     meta = repo._state().snapshot["meta"]
     key = DEFERRED_PICK_PREFIX + session_id
-    level = json.loads(meta[key]).get("reasoning") if key in meta and "reasoning" not in payload else None
-    if level is None:
-        meta.pop(key, None)
-    else:
-        meta[key] = canonical_json({"reasoning": level})
+    kept = {k: v for k, v in (json.loads(meta[key]) if key in meta else {}).items()
+            if k == "edit_policy" or (k == "reasoning" and "reasoning" not in payload)}
+    _store_deferred(meta, key, kept)
     return {session_id, snapshot.target}, {"model": model, "provider": config["provider"], "execution_generation": generation,
                                            **({"effort": payload["reasoning"]} if "reasoning" in payload else {})}
 
 
 def _reasoning(repo: Any, session_id: str, payload: Mapping[str, Any], prepared: PreparedMutation | None) -> tuple[set[str], dict[str, Any]]:
-    """The reasoning handler: the deferred pick loses its reasoning level, and the slot goes when it holds no application."""
+    """The reasoning handler: the deferred pick loses its reasoning level, and the slot goes when nothing is left."""
     snapshot, generation = _commit_policy(repo, session_id, prepared)
     meta = repo._state().snapshot["meta"]
     key = DEFERRED_PICK_PREFIX + session_id
@@ -233,11 +231,16 @@ def _reasoning(repo: Any, session_id: str, payload: Mapping[str, Any], prepared:
         pick = json.loads(meta[key])
         pick.pop("reasoning", None)
         pick.get("payload", {}).pop("reasoning", None)
-        if "application_id" in pick:
-            meta[key] = canonical_json(pick)
-        else:
-            del meta[key]
+        _store_deferred(meta, key, pick)
     return {session_id, snapshot.target}, {"effort": payload["effort"], "execution_generation": generation}
+
+
+def _store_deferred(meta: dict[str, Any], key: str, pick: Mapping[str, Any]) -> None:
+    """Keep what is left of the deferred slot, or drop the slot when nothing is."""
+    if pick:
+        meta[key] = canonical_json(dict(pick))
+    else:
+        meta.pop(key, None)
 
 
 def _workspace(repo: Any, session_id: str, payload: Mapping[str, Any], prepared: PreparedMutation | None) -> tuple[set[str], dict[str, Any]]:
@@ -262,7 +265,13 @@ def _editor_mcp(repo: Any, session_id: str, payload: Mapping[str, Any], prepared
 
 
 def _edit_policy(repo: Any, session_id: str, payload: Mapping[str, Any], prepared: PreparedMutation | None) -> tuple[set[str], dict[str, Any]]:
+    """The edit-mode handler: a deferred edit mode is superseded by this newer one."""
     snapshot, generation = _commit_policy(repo, session_id, prepared)
+    meta = repo._state().snapshot["meta"]
+    key = DEFERRED_PICK_PREFIX + session_id
+    if key in meta and "edit_policy" in (pick := json.loads(meta[key])):
+        del pick["edit_policy"]
+        _store_deferred(meta, key, pick)
     return {session_id, snapshot.target}, {"edit_approval_policy": payload["policy"], "execution_generation": generation}
 
 

@@ -86,6 +86,24 @@ def test_model_commits_the_prepared_policy_and_supersedes_a_deferred_pick(backen
     assert store.sessions.get(sid).model == "m2" and store.runtime.deferred_pick(sid) is None
 
 
+def test_a_committed_model_keeps_a_deferred_edit_mode_and_a_committed_mode_supersedes_it(backend, scope_a):
+    # CONTRACT: a model commit drops the deferred model pick but keeps the deferred edit mode beside it; an
+    # edit_policy commit is newer than that mode and drops it, and the slot goes when nothing is left.
+    store = backend.open(scope_a)
+    epoch = store.runtime.begin_epoch(instance_id="instance-cmd")
+    sid = _local(store)
+    for request_id, operation, payload in (("e", "edit_policy", {"policy": "session"}), ("d", "model", {"model": "old"})):
+        key, digest = rt.mutation_receipt_key("p", sid, request_id, operation=operation, payload=payload, expected_revision=0)
+        store.runtime.defer_model_pick(epoch, key=key, digest=digest, session_id=sid,
+                                       pick=rt.DeferredPick(operation, "p", request_id, payload))
+    policy = {"model": "m2", "config_json": '{"model": {"provider": "p2"}}', "cwd": "/w"}
+    _commit(store, epoch, sid, rt.ModelPick("m2"), {"policy": policy}, expected_generation=0)
+    assert set(store.runtime.deferred_pick(sid).pick) == {"edit_policy"}
+    _commit(store, epoch, sid, rt.EditPolicy("ask"), {"policy": {**policy, "edit_approval_policy": "ask"}},
+            request_id="mode", expected_generation=1)
+    assert store.runtime.deferred_pick(sid) is None
+
+
 def test_prepared_commits_refuse_without_a_snapshot_or_after_it_moved(backend, scope_a):
     store = backend.open(scope_a)
     epoch = store.runtime.begin_epoch(instance_id="instance-cmd")

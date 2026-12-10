@@ -1,4 +1,4 @@
-"""Picks and the frozen-policy refresh: the deferred model or reasoning slot, a messaging chat's pick receipts, the
+"""Picks and the frozen-policy refresh: the deferred model, reasoning or edit-mode slot, a messaging chat's pick receipts, the
 policy commands a mutation commits, the policy operations a session picked and the owner's refresh of an idle
 session's policy."""
 
@@ -59,14 +59,13 @@ def model_in_transaction(holder, conn, session_id, payload, prepared):
     model_config['provider'] = config['provider']
     conn.execute('UPDATE sessions SET model=?,model_config=? WHERE id=?', (model, _json(model_config), target))
     # This selection is newer than any model pick still waiting for a turn boundary: that pick is superseded.
-    # A level deferred beside it stays unless this selection carries its own, as defer_pick keeps it.
+    # A level deferred beside it stays unless this selection carries its own, as defer_pick keeps it; a
+    # deferred edit mode is no model setting and stays.
     key = DEFERRED_PICK_PREFIX + session_id
     row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
-    level = json.loads(row[0]).get('reasoning') if row is not None and 'reasoning' not in payload else None
-    if level is None:
-        conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
-    else:
-        conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_sqlite_payload_json({'reasoning': level}), key))
+    kept = {k: v for k, v in (json.loads(row[0]) if row is not None else {}).items()
+            if k == 'edit_policy' or (k == 'reasoning' and 'reasoning' not in payload)}
+    _store_deferred(conn, key, kept)
     return {session_id, target}, {'model': model, 'provider': config['provider'], 'execution_generation': generation,
                                   **({'effort': payload['reasoning']} if 'reasoning' in payload else {})}
 
@@ -80,11 +79,16 @@ def reasoning_in_transaction(holder, conn, session_id, payload, prepared):
         pick = json.loads(row[0])
         pick.pop('reasoning', None)
         pick.get('payload', {}).pop('reasoning', None)
-        if 'application_id' in pick:
-            conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_sqlite_payload_json(pick), key))
-        else:
-            conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+        _store_deferred(conn, key, pick)
     return {session_id, snapshot['target']}, {'effort': payload['effort'], 'execution_generation': generation}
+
+
+def _store_deferred(conn, key, pick):
+    """Keep what is left of the deferred slot *pick*, or drop the slot when nothing is."""
+    if pick:
+        conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_sqlite_payload_json(pick), key))
+    else:
+        conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
 
 
 def workspace_in_transaction(holder, conn, session_id, payload, prepared):
@@ -110,6 +114,12 @@ def editor_mcp_in_transaction(holder, conn, session_id, payload, prepared):
 
 def edit_policy_in_transaction(holder, conn, session_id, payload, prepared):
     snapshot, generation = _commit_policy(holder, conn, session_id, prepared)
+    # This mode is newer than one still waiting for a turn boundary.
+    key = DEFERRED_PICK_PREFIX + session_id
+    row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+    if row is not None and 'edit_policy' in (pick := json.loads(row[0])):
+        del pick['edit_policy']
+        _store_deferred(conn, key, pick)
     return {session_id, snapshot['target']}, {'edit_approval_policy': payload['policy'],
                                               'execution_generation': generation}
 
@@ -211,8 +221,9 @@ def commit_chat_pick(holder, *, epoch, key, digest, session_id, params, result):
 
 
 def defer_pick(holder, *, epoch, key, digest, session_id, operation, principal_id, request_id, payload, shown=None):
-    """Record the ``model`` or ``reasoning`` pick *payload* (an authorized mutation refused only because a turn
-    is running) under the receipt *key* and *digest*.
+    """Record the ``model``, ``reasoning`` or ``edit_policy`` pick *payload* (an authorized mutation refused only
+    because a turn is running) under the receipt *key* and *digest*. A level or an edit mode rides beside the model
+    pick in the slot.
 
     Acceptance writes the request's durable mutation receipt in the same transaction, so an exact retry
     returns this result instead of overwriting a newer pick, and the stored pick carries a stable
@@ -236,11 +247,14 @@ def defer_pick(holder, *, epoch, key, digest, session_id, operation, principal_i
         if operation == 'reasoning':
             current.get('payload', {}).pop('reasoning', None)  # this level is newer than the one picked with the model
             value, picked = {**current, 'reasoning': pick}, {'effort': payload['effort']}
+        elif operation == 'edit_policy':
+            value, picked = {**current, 'edit_policy': pick}, {'edit_approval_policy': payload['policy']}
         else:
             # A level picked with this model is newer than one deferred before it, which it drops: the
             # slot never holds both, so committing the slot's level never strips the model's own.
             older = 'reasoning' in current and 'reasoning' not in payload
-            value = {**pick, **({'reasoning': current['reasoning']} if older else {})}
+            value = {**pick, **({'reasoning': current['reasoning']} if older else {}),
+                     **({'edit_policy': current['edit_policy']} if 'edit_policy' in current else {})}
             picked = {'model': shown or payload['model']}
         result = {'session_id': session_id, 'operation': operation, 'status': 'deferred', **picked,
                   'revision': row[0], 'execution_generation': row[1]}

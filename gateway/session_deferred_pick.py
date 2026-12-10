@@ -1,10 +1,11 @@
-"""A model or reasoning pick on a session with a running turn lands for the next turn (RT-12, MP-24).
+"""A model, reasoning or edit-mode pick on a session with a running turn lands at the turn's end (RT-12, MP-24).
 
 The pick is authorized and validated when it arrives, kept durably in ``state_meta`` (latest pick
 wins, survives an owner restart), and committed through ``session.mutate``'s own writer by the
 drain at the next claim boundary, when nothing is executing. The running turn keeps its route.
 A level rides in the same slot beside the model pick and commits first, as ``apply_pending_reasoning``
 runs before a model pick: a level picked with a later model pick wins, a later level replaces it.
+An ACP edit mode (``edit_policy``) rides beside them the same way; the running turn keeps the mode it has.
 """
 import logging
 
@@ -14,8 +15,8 @@ logger = logging.getLogger(__name__)
 
 
 def defer_pick(authority, actor, ref, params):
-    """Record *params* (an authorized ``model`` or ``reasoning`` mutation refused only because a turn
-    is running).
+    """Record *params* (an authorized ``model``, ``reasoning`` or ``edit_policy`` mutation refused only
+    because a turn is running).
 
     Blocking SQLite: callers run it off the event loop. Acceptance writes the request's durable
     mutation receipt in the same transaction, so an exact retry returns this result instead of
@@ -24,6 +25,8 @@ def defer_pick(authority, actor, ref, params):
     from persistence.authority.runtime import DeferredPick, mutation_receipt_key, parse_mutation
     operation = params.get('operation', 'model')
     parse_mutation(operation, params['payload'])
+    if operation == 'edit_policy':
+        _require_editor_policy(authority, ref)
     shown = None
     if operation == 'model':
         from gateway.session_mutation_model import configured_default, is_model_reset
@@ -37,6 +40,15 @@ def defer_pick(authority, actor, ref, params):
             operation=operation, principal_id=actor.subject, request_id=params['request_id'], payload=params['payload'],
             shown=shown))
     return result
+
+
+def _require_editor_policy(authority, ref):
+    """Only an ACP session has an editor edit mode (as ``prepare_edit_policy`` refuses on an idle one)."""
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_policy import restore_policy
+    if restore_policy(authority_persistence(authority).bindings.receipt(ref.session_id).policy).source != 'acp':
+        raise AuthorityRefusal('invalid_params', field='payload.policy',
+                               detail='only an ACP session has an editor edit approval policy')
 
 
 async def reask_on_attach(authority, ref, live):
@@ -81,18 +93,18 @@ async def _commit(authority, ref, entry, operation):
                 'reason': operation + '_resolution_failed'}
 
 
-async def _commit_level(authority, ref, raw, pick):
-    """Commit the level deferred in *pick* (stored as *raw*) and drop it from the slot. Returns the
-    remaining slot value, or None when nothing is left or a worker still holds the transcript."""
+async def _commit_side(authority, ref, raw, pick, operation):
+    """Commit the level or edit mode deferred in *pick* (stored as *raw*) and drop it from the slot. Returns
+    the remaining slot value, or None when nothing is left or a worker still holds the transcript."""
     import asyncio
     from gateway.session_persistence import authority_persistence
-    result = await _commit(authority, ref, pick.pop('reasoning'), 'reasoning')
+    result = await _commit(authority, ref, pick.pop(operation), operation)
     if result is None:
         return None
     if result.get('status') == 'refused':
-        logger.warning('Deferred reasoning pick on %s not applied: %s', ref.session_id, result['reason'])
+        logger.warning('Deferred %s pick on %s not applied: %s', operation, ref.session_id, result['reason'])
     runtime = authority_persistence(authority).runtime
-    if 'application_id' not in pick:
+    if not pick:
         await asyncio.to_thread(runtime.forget_deferred_pick, ref.session_id, stored=raw)
         return None
     return await asyncio.to_thread(runtime.replace_deferred_pick, ref.session_id, stored=raw, pick=pick)
@@ -109,10 +121,11 @@ async def apply_deferred_pick(authority, ref, live):
         return
     raw = stored.stored
     pick = dict(stored.pick)
-    if 'reasoning' in pick:
-        raw = await _commit_level(authority, ref, raw, pick)
-        if raw is None:
-            return
+    for side in ('reasoning', 'edit_policy'):
+        if side in pick:
+            raw = await _commit_side(authority, ref, raw, pick, side)
+            if raw is None:
+                return
     if 'awaiting_confirm' in pick:
         if not live.reask_pick:
             return  # asked; the user's confirmed (or a newer) selection supersedes it

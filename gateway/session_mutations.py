@@ -138,7 +138,7 @@ async def _owned_mutation(authority, actor, ref, params):
                 result = await _mutate_session(authority, actor, ref, params, owner=owner)
             except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
                 # A pick on a running session is for the next turn (the running turn keeps its route).
-                if (params.get('operation') not in {'model', 'reasoning'}
+                if (params.get('operation') not in {'model', 'reasoning', 'edit_policy'}
                         or getattr(exc, 'reason', 'session_busy') != 'session_busy'):
                     raise
                 from gateway.session_deferred_pick import defer_pick

@@ -185,8 +185,35 @@ async def test_the_editors_own_pick_projected_before_the_mutation_answers_is_har
 @pytest.mark.asyncio
 @pytest.mark.parametrize('pick', [lambda a: a.set_session_mode('dont_ask', 's'),
                                   lambda a: a.set_config_option('edit_approval_policy', 's', 'session')])
-async def test_a_mode_pick_during_a_turn_is_refused_with_the_reason(pick):
-    """The owner changes the edit policy on an idle session only; the editor is told why, by name."""
+async def test_a_mode_pick_during_a_turn_succeeds_and_says_when_it_applies(pick):
+    """The owner holds a mode picked mid-turn for the turn's end: the pick is accepted, named in the
+    transcript, and the mode is repainted when the owner's ``session.info`` commits it."""
+    async def rpc(method, **params):
+        if method == 'session.resume':
+            return {'revision': 3, 'execution_generation': 7}
+        if method == 'session.info':
+            return {}
+        return {'session_id': 's', 'operation': 'edit_policy', 'status': 'deferred',
+                'edit_approval_policy': 'session', 'revision': 3, 'execution_generation': 7}
+
+    agent = _agent(rpc)
+    agent._modes['s'] = 'default'
+    await pick(agent)
+    shown = [call.kwargs['update'] for call in agent._conn.session_update.await_args_list]
+    said = [getattr(getattr(u, 'content', None), 'text', '') for u in shown]
+    assert any("Don't Ask" in text and 'turn ends' in text for text in said), said
+    assert agent._modes['s'] == 'default'  # the running turn's mode, until the owner commits the pick
+    await agent._project({'session_id': 's', 'type': 'session.info', 'payload': {'edit_approval_policy': 'session'}})
+    shown = [call.kwargs['update'] for call in agent._conn.session_update.await_args_list]
+    assert [u.current_mode_id for u in shown if u.session_update == 'current_mode_update'] == ['dont_ask'], shown
+    assert agent._modes['s'] == 'dont_ask'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pick', [lambda a: a.set_session_mode('dont_ask', 's'),
+                                  lambda a: a.set_config_option('edit_approval_policy', 's', 'session')])
+async def test_a_mode_pick_the_owner_calls_busy_is_refused_with_the_reason(pick):
+    """A refusal the owner does not defer (a held compression lock) still reaches the editor by name."""
     from hermes_cli.gateway_client import GatewayRPCError
 
     async def rpc(method, **params):

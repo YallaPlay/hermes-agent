@@ -63,6 +63,24 @@ def test_defer_model_pick_keeps_the_latest_pick_and_its_receipt(backend, scope_a
         _defer(store, epoch + 1, "m6", "model", {"model": "x"})
 
 
+def test_a_deferred_edit_mode_rides_beside_the_model_pick(backend, scope_a):
+    # CONTRACT: an edit-mode pick names ``edit_approval_policy`` in its receipt and replaces only the slot's edit
+    # mode; a later model pick keeps it, with or without a level of its own.
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    receipt = _defer(store, epoch, "e1", "edit_policy", {"policy": "session"})
+    assert receipt == {"session_id": SESSION, "operation": "edit_policy", "status": "deferred",
+                       "edit_approval_policy": "session", "revision": 0, "execution_generation": 0}
+    _defer(store, epoch, "e2", "edit_policy", {"policy": "workspace_session"})
+    _defer(store, epoch, "m1", "model", {"model": "gpt", "reasoning": "low"})
+    slot = store.runtime.deferred_pick(SESSION).pick
+    assert slot["request_id"] == "m1"
+    assert slot["edit_policy"] == {"principal_id": "p", "request_id": "e2", "payload": {"policy": "workspace_session"},
+                                   "application_id": "deferred-pick:e2"}
+    with pytest.raises(AuthorityRefusal, match="^invalid_params$"):
+        _defer(store, epoch, "e3", "edit_policy", {"policy": "never"})
+
+
 def test_forget_and_mark_asked_compare_the_stored_value(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store)

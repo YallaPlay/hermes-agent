@@ -670,16 +670,21 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     async def _set_edit_policy(self, session_id, policy):
         """The owner's ``edit_policy`` mutation; every surface attached to the session reads the
         committed policy from ``session.info``."""
-        from acp_adapter.modes import EDIT_APPROVAL_POLICY_TO_MODE
-        await self._idle_control(session_id, "edit_policy", {"policy": policy}, "Mode")
-        self._modes[session_id] = EDIT_APPROVAL_POLICY_TO_MODE[policy]
+        from acp_adapter.modes import EDIT_APPROVAL_POLICY_TO_MODE, MODES
+        mode = EDIT_APPROVAL_POLICY_TO_MODE[policy]
+        result = await self._idle_control(session_id, "edit_policy", {"policy": policy}, "Mode")
+        if result.get("status") != "deferred":
+            self._modes[session_id] = mode
+        elif self._conn:  # picked during a running turn: the owner applies it at the turn's end, as a model pick
+            await self._conn.session_update(session_id=self._editor_id(session_id), update=acp.update_agent_message_text(
+                f"{MODES[mode][1]} mode applies when this turn ends.\n"))
 
     async def _idle_control(self, session_id, operation, payload, label):
         """A revision-fenced owner mutation that applies to idle sessions only, like a model pick."""
         client = await self._client()
         self._unacked.pop(session_id, None)
         try:
-            await self._mutations.apply(client, session_id, operation, payload)
+            result = await self._mutations.apply(client, session_id, operation, payload)
         except GatewayClientError as exc:
             if str(exc) not in {"session_busy", "unknown_execution"}:
                 raise
@@ -693,6 +698,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                                                 update=acp.update_agent_message_text(text + "\n"))
             raise acp.RequestError(-32603, text) from exc
         self._mutations.acknowledge(session_id, operation, payload)
+        return result
 
     async def list_sessions(self, cursor=None, cwd=None, **kwargs):
         from acp.schema import ListSessionsResponse, SessionInfo
