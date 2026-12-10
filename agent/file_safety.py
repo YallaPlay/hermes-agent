@@ -643,9 +643,10 @@ def raise_if_read_blocked(path: str) -> None:
 
 def _resolve_active_profile_name() -> str:
     """Active profile name from HERMES_HOME: ``~/.hermes`` -> ``"default"``,
-    ``~/.hermes/profiles/X`` -> ``"X"``; ``"default"`` on any resolution failure."""
+    ``~/.hermes/profiles/X`` -> ``"X"``; ``"default"`` on any resolution failure. ``profiles/`` is
+    resolved too: when it is a symlink, the resolved home never sits under the unresolved link."""
     try:
-        parts = _hermes_home_path().resolve().relative_to(_hermes_root_path().resolve() / "profiles").parts
+        parts = _hermes_home_path().resolve().relative_to((_hermes_root_path() / "profiles").resolve()).parts
     except (OSError, RuntimeError, ValueError):
         return "default"
     return parts[0] if parts else "default"

@@ -77,6 +77,19 @@ class TestResolveActiveProfileName:
         from agent.file_safety import _resolve_active_profile_name
         assert _resolve_active_profile_name() == "default"
 
+    @pytest.mark.platforms("linux")
+    def test_named_profile_behind_symlinked_profiles_dir(self, tmp_path, monkeypatch):
+        """``<root>/profiles`` linked elsewhere (``~/.hermes/profiles -> /repo/.hermes/profiles``)
+        still names the profile instead of reporting ``default``."""
+        import agent.file_safety as fs
+        root = tmp_path / "dot-hermes"
+        root.mkdir()
+        real_profiles = tmp_path / "repo" / "profiles"
+        (real_profiles / "coder").mkdir(parents=True)
+        (root / "profiles").symlink_to(real_profiles)
+        monkeypatch.setattr(fs, "_hermes_root_path", lambda: root)
+        monkeypatch.setattr(fs, "_hermes_home_path", lambda: root / "profiles" / "coder")
+        assert fs._resolve_active_profile_name() == "coder"
 
     def test_falls_back_to_default_on_resolution_failure(self, fake_hermes, monkeypatch):
         """If HERMES_HOME resolution raises, return 'default' rather than crashing the tool."""
