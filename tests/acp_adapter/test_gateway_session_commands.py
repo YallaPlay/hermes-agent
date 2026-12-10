@@ -256,3 +256,34 @@ async def test_compress_shows_the_compressed_transcripts_occupancy():
     agent = _boundary_agent(kept)
     await agent.prompt([acp.text_block('/compress')], 's')
     assert _context_shown(agent) == [(200000, estimate_request_tokens_rough(kept))]
+
+
+def test_the_slash_menu_lists_the_owner_served_authoring_commands():
+    """/goal, /plan, /learn and /init run on the owner's ``slash.exec``; the editor's menu offers them. /subgoal is
+    retired there (``/goal add``) and stays out of the menu."""
+    from acp_adapter.gateway_session_meta import available_commands_update
+    from hermes_cli.commands import resolve_command
+    menu = {c.name: c for c in available_commands_update().available_commands}
+    for name in ('goal', 'plan', 'learn', 'init'):
+        assert resolve_command(name) is not None and menu[name].input is not None, name
+    assert 'subgoal' not in menu and resolve_command('subgoal') is None
+
+
+@pytest.mark.asyncio
+async def test_plan_submits_the_turn_the_owners_slash_exec_built():
+    calls = []
+
+    async def rpc(method, **params):
+        calls.append((method, params))
+        if method == 'slash.exec':
+            return {'type': 'send', 'message': 'PLAN TURN: add a cache', 'display': '/plan add a cache'}
+        assert method == 'prompt.submit' and params['text'] == 'PLAN TURN: add a cache', (method, params)
+        await agent._project({'session_id': 's', 'type': 'message.complete', 'admission_id': 'a',
+                              'payload': {'outcome': 'completed', 'text': 'done'}})
+        return {'admission_id': 'a'}
+
+    agent = _agent(rpc)
+    agent._client = AsyncMock(return_value=agent._gateway)
+    response = await asyncio.wait_for(agent.prompt([acp.text_block('/plan add a cache')], 's'), 5)
+    assert response.stop_reason == 'end_turn'
+    assert calls[0] == ('slash.exec', {'session_id': 's', 'command': '/plan add a cache'})

@@ -33,6 +33,13 @@ COMMANDS: dict[str, tuple[str, str | None]] = {
     "compress": ("Compress conversation context", None),
     "steer": ("Inject guidance into the currently running agent turn", "guidance for the active turn"),
     "queue": ("Queue a prompt to run after the current turn finishes", "prompt to run next"),
+    # Served by the owner's ``slash.exec`` (gateway/session_commands.py): each answers or returns the turn
+    # it built, which the editor's prompt then submits. ``/subgoal`` is retired there (now ``/goal add``).
+    "goal": ("Set a standing goal Hermes works on across turns until done",
+             "goal text, or status | add <criterion> | pause | resume | clear"),
+    "plan": ("Write an implementation plan for a task", "task to plan"),
+    "learn": ("Turn a workflow into a reusable skill", "what to learn"),
+    "init": ("Create or update AGENTS.md for this workspace", "extra instructions"),
     "usage": ("Show token usage and rate limits", None),
     "status": ("Show session, model, token, and context info", None),
     "version": ("Show Hermes version", None),
