@@ -42,7 +42,7 @@ def _symlinked_default_root(home: Path) -> Path | None:
                             hermes_constants.account_default_hermes_home):
         try:
             default = resolve_default()
-        except Exception:  # noqa: BLE001 - a missing account entry must not break discovery
+        except Exception:  # health: allow BLE001 -- a missing account entry must not break discovery
             continue
         if default not in candidates:
             candidates.append(default)
