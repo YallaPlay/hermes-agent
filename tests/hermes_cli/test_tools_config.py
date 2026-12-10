@@ -11,7 +11,9 @@ from hermes_cli.nous_subscription import NousSubscriptionFeatures
 from hermes_cli.tools_config import (
     _apply_toolset_change, _checklist_toolset_keys, _run_post_setup, _save_platform_tools, _toolset_has_keys,
     TOOL_CATEGORIES, _visible_providers, tools_command)
-from tools.toolsets import _DEFAULT_OFF_TOOLSETS, _RECENTLY_SHIPPED_TOOLSETS, _get_platform_tools, CONFIGURABLE_TOOLSETS
+from tools.toolsets import (
+    _DEFAULT_OFF_TOOLSETS, _RECENTLY_SHIPPED_TOOLSETS, CONFIGURABLE_TOOLSETS, _get_platform_tools, _get_plugin_toolset_keys,
+)
 
 
 
@@ -93,7 +95,8 @@ def test_explicit_empty_platform_toolsets_merge_no_mcp_servers():
     assert _get_platform_tools(config, "cli") == set()
 
     config["platform_toolsets"]["cli"] = ["no_mcp"]
-    assert _get_platform_tools(config, "cli") == set()
+    # Unlike [], no_mcp suppresses only MCP, not auto-enabled plugin toolsets (lsp_navigate's "development").
+    assert _get_platform_tools(config, "cli") - _get_plugin_toolset_keys() == set()
 
 
 def test_explicit_empty_gateway_platform_toolsets_keep_mcp_controls():
@@ -105,10 +108,11 @@ def test_explicit_empty_gateway_platform_toolsets_keep_mcp_controls():
     assert {"alpha", "beta"} <= _get_platform_tools({"mcp_servers": servers}, "email")
     assert _get_platform_tools(
         {"mcp_servers": servers, "platform_toolsets": {"email": ["terminal", "alpha"]}}, "email",
-    ) == {"terminal", "alpha"}
+    ) - _get_plugin_toolset_keys() == {"terminal", "alpha"}
+    # Non-empty selections still auto-enable newly discovered plugin toolsets (lsp_navigate's "development").
     assert _get_platform_tools(
         {"mcp_servers": servers, "platform_toolsets": {"email": ["terminal"]}}, "email",
-    ) == {"terminal", "alpha", "beta"}
+    ) - _get_plugin_toolset_keys() == {"terminal", "alpha", "beta"}
 
 
 @pytest.mark.parametrize("platform", ["cli", "email"])

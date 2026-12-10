@@ -24,7 +24,8 @@ from agent.lsp import eventlog
 from agent.lsp.client import DIAGNOSTICS_DOCUMENT_WAIT, LSPClient, _diagnostic_key as _diag_key
 from agent.lsp.edit_check import EditChecks
 from agent.lsp.servers import (
-    SERVERS, UNTRUSTED_SAFE_SERVERS, ServerContext, ServerDef, custom_servers, language_id_for, servers_for_file,
+    SERVERS, UNTRUSTED_SAFE_SERVERS, ServerContext, ServerDef, custom_servers, find_server_for_file, language_id_for,
+    servers_for_file,
 )
 from agent.lsp.workspace import clear_cache, is_trusted_workspace, operator_workspace_roots, resolve_workspace_for_file
 
@@ -549,6 +550,122 @@ class LSPService:
             "exclude_roots": list(self._exclude_roots) if self._exclude_roots is not None else "INVALID",
             "trusted_workspaces": list(self._trusted_workspaces), "untrusted_skipped": untrusted,
         }
+
+    # ---- navigation (definition / references / symbols) ----
+
+    def navigate_sync(
+        self, kind: str, *, file_path: Optional[str] = None, line: Optional[int] = None,
+        character: Optional[int] = None, query: Optional[str] = None, extra_roots: Optional[list[str]] = None,
+        timeout: float = 90.0,
+    ) -> dict[str, Any]:
+        """Synchronous navigation entry point for tools.  Never raises: failures come back as
+        ``{"error": ...}`` so the caller can fall back to text search.
+
+        ``kind`` is ``definition``, ``references``, ``document_symbols`` or ``workspace_symbols``;
+        ``line``/``character`` are 0-based.  ``extra_roots`` widens ``workspace_symbols`` across
+        projects: a monorepo resolves to one per-server root per project, and a symbol query only
+        sees the root it is sent to.  Reuses any already-spawned client for the resolved root.
+        """
+        if not self._enabled:
+            return {"error": "lsp disabled"}
+        try:
+            return self._loop.run(
+                self._navigate_async(kind, file_path=file_path, line=line, character=character, query=query,
+                                     extra_roots=extra_roots),
+                timeout=timeout,
+            )
+        except Exception as e:  # health: allow BLE001 -- the tool reports any failure as a fallback hint
+            return {"error": f"{type(e).__name__}: {e}"}
+
+    async def _navigate_async(
+        self, kind: str, *, file_path: Optional[str], line: Optional[int], character: Optional[int],
+        query: Optional[str], extra_roots: Optional[list[str]],
+    ) -> dict[str, Any]:
+        if kind == "workspace_symbols":
+            return await self._workspace_symbols_async(query or "", extra_roots)
+        if not file_path:
+            return {"error": f"{kind} requires file_path"}
+        client, srv = await self._client_for(file_path, self._server_for(file_path))
+        if client is None:
+            return {"error": "no language server for this file (or project root gated off)"}
+        try:
+            await client.open_file(file_path, language_id=language_id_for(file_path, srv))
+        except Exception as e:  # health: allow BLE001 -- surfaced to the caller as an error payload
+            return {"error": f"could not open file: {e}"}
+        self._touch(client)
+
+        if kind == "document_symbols":
+            res = await client.document_symbols(file_path)
+        elif kind in ("definition", "references"):
+            if line is None or character is None:
+                return {"error": f"{kind} requires line and character"}
+            if kind == "definition":
+                res = await client.definition(file_path, line, character)
+            else:
+                res = await client.references(file_path, line, character)
+        else:
+            return {"error": f"unknown navigation kind: {kind!r}"}
+        if res is None:
+            return {"error": f"server {client.server_id!r} does not implement {kind}", "unsupported": True}
+        return {"server_id": client.server_id, "root": client.workspace_root, "results": res}
+
+    async def _workspace_symbols_async(self, query: str, extra_roots: Optional[list[str]]) -> dict[str, Any]:
+        """Fan a symbol query across every requested root; merge and dedupe by (uri, start line, name),
+        since two roots that share a source directory report the same symbol."""
+        if not query:
+            return {"error": "workspace_symbols requires a query"}
+        probes = [p for p in (self._probe_file_for_root(c) for c in extra_roots or []) if p is not None]
+        if not probes:
+            return {"error": "workspace_symbols requires extra_roots (a path per project)"}
+
+        merged: list[dict[str, Any]] = []
+        seen: set = set()
+        errors: list[str] = []
+        used_roots: list[str] = []
+        for probe in probes:
+            client, _srv = await self._client_for(probe, self._server_for(probe))
+            if client is None:
+                errors.append(f"{probe}: no server / gated off")
+                continue
+            self._touch(client)
+            try:
+                res = await client.workspace_symbols(query)
+            except Exception as e:  # health: allow BLE001 -- one failing root is reported, the others still answer
+                errors.append(f"{client.workspace_root}: {type(e).__name__}: {e}")
+                continue
+            if res is None:
+                errors.append(f"{client.workspace_root}: workspace/symbol unsupported")
+                continue
+            used_roots.append(client.workspace_root)
+            for item in res:
+                loc = item.get("location") or {}
+                key = (loc.get("uri"), (loc.get("range") or {}).get("start", {}).get("line"), item.get("name"))
+                if key not in seen:
+                    seen.add(key)
+                    merged.append(item)
+
+        out: dict[str, Any] = {"results": merged, "roots": used_roots}
+        if errors:
+            out["partial_errors"] = errors
+        if not used_roots:
+            out["error"] = "no root answered the query"
+        return out
+
+    @staticmethod
+    def _probe_file_for_root(path: str) -> Optional[str]:
+        """A source file under ``path`` to drive root resolution (roots derive from a file, not a
+        directory); ``path`` itself when it is a file.  Skips VCS and build-output directories."""
+        if os.path.isfile(path):
+            return path
+        if not os.path.isdir(path):
+            return None
+        for dirpath, dirnames, filenames in os.walk(path):
+            dirnames[:] = [d for d in dirnames if d not in {".git", "node_modules", "bin", "obj", "__pycache__"}]
+            for fn in filenames:
+                candidate = os.path.join(dirpath, fn)
+                if find_server_for_file(candidate) is not None:
+                    return candidate
+        return None
 
     # ---- async internals ----
 

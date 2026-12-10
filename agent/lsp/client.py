@@ -38,6 +38,10 @@ INITIALIZE_TIMEOUT = 45.0
 DIAGNOSTICS_DOCUMENT_WAIT = 5.0
 DIAGNOSTICS_FULL_WAIT = 10.0
 DIAGNOSTICS_REQUEST_TIMEOUT = 3.0
+# Navigation (definition/references/symbol) budget.  Larger than the diagnostics budget: whole-project
+# servers (Roslyn, jdtls) load the solution lazily, so the FIRST navigation request in a session pays
+# the load cost (measured on a multi-project C# solution: ~11-16s cold, ~1s warm).
+NAVIGATION_REQUEST_TIMEOUT = 60.0
 PUSH_DEBOUNCE = 0.15
 SHUTDOWN_GRACE = 1.0  # seconds after `exit` before SIGTERM, and between SIGTERM and SIGKILL
 # Retry policy for transient ContentModified errors: 0.5, 1.0, 2.0s.
@@ -192,6 +196,8 @@ class LSPClient:
         self._docs: dict[str, _DocState] = {}  # keyed by absolute path (NOT URI)
         self._state: str = "stopped"
         self._sync_kind: int = 1  # 1=Full, 2=Incremental
+        # The server's ``initialize`` reply, kept for :meth:`supports`.
+        self._initialize_result: Optional[dict[str, Any]] = None
         # Cleared when the server rejects textDocument/diagnostic as unknown: no further pulls.
         self._pull_supported: bool = True
         self._stopping: bool = False
@@ -403,6 +409,7 @@ class LSPClient:
             "initializationOptions": self._init_options, "capabilities": _CLIENT_CAPABILITIES,
         }
         result = await asyncio.wait_for(self._send_request("initialize", params), timeout=INITIALIZE_TIMEOUT)
+        self._initialize_result = result
         sync = (result.get("capabilities") or {}).get("textDocumentSync")
         if isinstance(sync, dict):
             sync = sync.get("change")
@@ -833,6 +840,66 @@ class LSPClient:
         pull = doc.pull if not fresh_only or doc.fresh_pull() else []
         return _dedupe(push, pull)
 
+    # ---- navigation (definition / references / symbols) ----
+
+    def supports(self, capability: str) -> Optional[bool]:
+        """The server's advertised value for a capability key; ``None`` = not advertised.
+
+        ``None`` means *unknown*, NOT unsupported: csharp-ls answers navigation requests while
+        advertising none of the ``*Provider`` capabilities.  Probe by sending the request and
+        handling ``MethodNotFound`` instead (:meth:`_navigate`)."""
+        caps = (self._initialize_result or {}).get("capabilities") or {}
+        val = caps.get(capability)
+        if isinstance(val, dict):
+            return True
+        return val if isinstance(val, bool) else None
+
+    async def _navigate(self, method: str, params: dict[str, Any], *,
+                        timeout: float = NAVIGATION_REQUEST_TIMEOUT) -> Optional[list[dict[str, Any]]]:
+        """Send a navigation request and normalize the reply to a list.
+
+        ``None`` when the server answers ``MethodNotFound``, so callers fall back to text search
+        instead of reporting "no results": an empty list and an unimplemented method must not be
+        conflated.  Other request errors propagate."""
+        try:
+            result = await self._send_request_with_retry(method, params, timeout=timeout)
+        except LSPRequestError as e:
+            if e.code == ERROR_METHOD_NOT_FOUND:
+                return None
+            raise
+        if result is None:
+            return []
+        if isinstance(result, dict):  # a single Location
+            return [result]
+        if isinstance(result, list):
+            return [r for r in result if isinstance(r, dict)]
+        return []
+
+    async def definition(self, path: str, line: int, character: int) -> Optional[list[dict[str, Any]]]:
+        """Definition site(s) of the symbol at a 0-based position."""
+        return await self._navigate("textDocument/definition", {
+            "textDocument": {"uri": file_uri(path)},
+            "position": {"line": line, "character": character},
+        })
+
+    async def references(self, path: str, line: int, character: int, *,
+                         include_declaration: bool = False) -> Optional[list[dict[str, Any]]]:
+        """Reference sites of the symbol at a 0-based position."""
+        return await self._navigate("textDocument/references", {
+            "textDocument": {"uri": file_uri(path)},
+            "position": {"line": line, "character": character},
+            "context": {"includeDeclaration": include_declaration},
+        })
+
+    async def document_symbols(self, path: str) -> Optional[list[dict[str, Any]]]:
+        """The symbol outline of one file."""
+        return await self._navigate("textDocument/documentSymbol",
+                                    {"textDocument": {"uri": file_uri(path)}})
+
+    async def workspace_symbols(self, query: str) -> Optional[list[dict[str, Any]]]:
+        """Symbols matching ``query`` across the server's project."""
+        return await self._navigate("workspace/symbol", {"query": query})
+
 
 def _dedupe(*lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
     seen: set[str] = set()
@@ -859,4 +926,12 @@ def _diagnostic_key(d: dict[str, Any]) -> str:
     ])
 
 
-__all__ = ["DIAGNOSTICS_DOCUMENT_WAIT", "DIAGNOSTICS_FULL_WAIT", "INITIALIZE_TIMEOUT", "LSPClient", "file_uri", "uri_to_path"]
+__all__ = [
+    "DIAGNOSTICS_DOCUMENT_WAIT",
+    "DIAGNOSTICS_FULL_WAIT",
+    "INITIALIZE_TIMEOUT",
+    "NAVIGATION_REQUEST_TIMEOUT",
+    "LSPClient",
+    "file_uri",
+    "uri_to_path",
+]
