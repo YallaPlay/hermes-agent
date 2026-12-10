@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import contextvars
 import logging
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -144,9 +146,39 @@ def _attr(obj: Any, name: str) -> str | None:
     return str(getattr(obj, name, "") or "").strip() or None
 
 
+# Off while the gateway fingerprints a prompt (``attachments_unsaved``): a saved path is new each time, so it
+# must not enter the retry identity, and a retry of a held submit must not save its bytes again.
+_SAVE_ATTACHMENTS: contextvars.ContextVar[bool] = contextvars.ContextVar("acp_save_attachments", default=True)
+
+
+@contextmanager
+def attachments_unsaved():
+    """Convert without saving attachments: each one keeps its omit note."""
+    token = _SAVE_ATTACHMENTS.set(False)
+    try:
+        yield
+    finally:
+        _SAVE_ATTACHMENTS.reset(token)
+
+
+def _save_attachment_to_cache(data: bytes, display_name: str) -> str | None:
+    """Save attachment bytes the prompt cannot carry to the document cache; the saved path, or None when
+    saving fails or is off (an attachment never fails the prompt: the caller keeps its omit note)."""
+    if not _SAVE_ATTACHMENTS.get():
+        return None
+    try:
+        from gateway.platforms.base import cache_document_from_bytes
+
+        return cache_document_from_bytes(data, display_name or "attachment.bin")
+    except Exception:  # boundary: a full disk or a rejected name degrades to the omit note
+        logger.warning("Could not save ACP attachment %r", display_name, exc_info=True)
+        return None
+
+
 def _resource_link_to_parts(block: ResourceContentBlock) -> list[dict[str, Any]]:
     """ACP resource_link -> OpenAI content parts: images become a text header + image_url,
-    everything else a single text part with the inlined body (or a binary-omit note)."""
+    everything else a single text part with the inlined body. A file that is not inlined whole
+    (binary, an oversized image, truncated text) is named by its path so the model can use its tools on it."""
     uri = _attr(block, "uri")
     if not uri:
         return []
@@ -166,7 +198,7 @@ def _resource_link_to_parts(block: ResourceContentBlock) -> list[dict[str, Any]]
             size = path.stat().st_size
             if size > _MAX_ACP_RESOURCE_BYTES:
                 return _text_parts(
-                    **ident, body=f"[Image too large to inline: {size} bytes, cap={_MAX_ACP_RESOURCE_BYTES}]"
+                    **ident, body=f"[Image too large to inline: {size} bytes, cap={_MAX_ACP_RESOURCE_BYTES}. File is at {path}.]"
                 )
             with path.open("rb") as fh:
                 data = fh.read()
@@ -181,8 +213,10 @@ def _resource_link_to_parts(block: ResourceContentBlock) -> list[dict[str, Any]]
             data = fh.read(min(size, _MAX_ACP_RESOURCE_BYTES))
         text = _decode_text_bytes(data, mime_type)
         if text is None:
-            return _text_parts(**ident, body=f"[Binary file omitted: {size} bytes, mime={mime_type or 'unknown'}]")
-        note = f"truncated to {_MAX_ACP_RESOURCE_BYTES} of {size} bytes" if size > _MAX_ACP_RESOURCE_BYTES else None
+            return _text_parts(**ident, body=(f"[Binary file at {path}: {size} bytes, mime={mime_type or 'unknown'}. "
+                                               "Not inlined; use your tools to read or process it.]"))
+        note = (f"truncated to {_MAX_ACP_RESOURCE_BYTES} of {size} bytes; full file at {path}"
+                if size > _MAX_ACP_RESOURCE_BYTES else None)
         return _text_parts(**ident, body=text, note=note)
     except OSError as exc:
         logger.warning("ACP resource read failed: %s", uri, exc_info=True)
@@ -209,17 +243,22 @@ def _embedded_resource_to_parts(block: EmbeddedResourceContentBlock) -> list[dic
 
         if _is_image_resource(mime_type):
             if len(data) > _MAX_ACP_RESOURCE_BYTES:
-                return _text_parts(
-                    uri=uri,
-                    body=f"[Embedded image too large to inline: {len(data)} bytes, cap={_MAX_ACP_RESOURCE_BYTES}]",
-                )
+                saved = _save_attachment_to_cache(data, _resource_display_name(uri))
+                body = f"[Embedded image too large to inline: {len(data)} bytes, cap={_MAX_ACP_RESOURCE_BYTES}"
+                body += f". Image saved to {saved}; use your tools to read or process it.]" if saved else "]"
+                return _text_parts(uri=uri, body=body)
             return _image_parts(uri, _resource_display_name(uri), data, mime_type or "image/png")
 
         body = _decode_text_bytes(data[:_MAX_ACP_RESOURCE_BYTES], mime_type)
         if body is None:
-            body = f"[Binary embedded file omitted: {len(data)} bytes, mime={mime_type or 'unknown'}]"
+            saved = _save_attachment_to_cache(data, _resource_display_name(uri))
+            body = (f"[Binary attachment saved to {saved}: {len(data)} bytes, mime={mime_type or 'unknown'}. "
+                    "Use your tools to read or process it.]" if saved
+                    else f"[Binary embedded file omitted: {len(data)} bytes, mime={mime_type or 'unknown'}]")
         elif len(data) > _MAX_ACP_RESOURCE_BYTES:
-            body += f"\n\n[Truncated to {_MAX_ACP_RESOURCE_BYTES} of {len(data)} bytes]"
+            saved = _save_attachment_to_cache(data, _resource_display_name(uri))
+            body += f"\n\n[Truncated to {_MAX_ACP_RESOURCE_BYTES} of {len(data)} bytes"
+            body += f"; full file saved to {saved}]" if saved else "]"
         return _text_parts(uri=uri, body=body)
 
     text = getattr(resource, "text", None)

@@ -780,9 +780,12 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     async def _prepare_submit(self, session_id, prompt):
         """``(retry_key, input_id, (text, attachments))`` for one ACP prompt, or None when the editor's Stop
         arrived while it was staged."""
-        from acp_adapter.content import _content_blocks_to_openai_user_content
+        from acp_adapter.content import _content_blocks_to_openai_user_content, attachments_unsaved
         from acp_adapter.gateway_media import stage_user_content, submit_fingerprint
-        content = _content_blocks_to_openai_user_content(prompt)
+        from agent.runtime_scope import bind_profile_scope
+        # The identity is the prompt as sent: a saved attachment's path is new on every conversion.
+        with attachments_unsaved():
+            content = _content_blocks_to_openai_user_content(prompt)
         retry_key = submit_fingerprint(session_id, content)
         # Only this session's very next prompt may be the editor's retry of an un-acked submit; any
         # prompt (slash work included) retires the retained identity, so a later repeat is new work.
@@ -791,6 +794,10 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             # The retry resends what the owner may already hold: the staged content and input_id are
             # reused, never prepared (a remote image fetched) a second time.
             return retained
+        # New work: convert again, saving each attachment the prompt cannot carry to the owner's document
+        # cache (its housekeeping prunes it), like staged images, never a per-task overlay home's.
+        with bind_profile_scope(self._home, hydrate_secrets=False):
+            content = _content_blocks_to_openai_user_content(prompt)
         # The editor's Stop during staging (a remote image download) is held like one during the
         # submit itself, and the prompt then ends without being sent.
         self._submitting.add(session_id)
