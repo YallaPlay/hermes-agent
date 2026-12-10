@@ -1233,6 +1233,34 @@ def _build_curated_lists(current_provider: str, current_base_url: str, current_m
     return curated
 
 
+def disabled_providers() -> set[str]:
+    """Providers listed in config.yaml's ``disabled_providers`` (a list or a bare string), normalized.
+
+    Hides providers that ambient credentials would otherwise authenticate (Copilot via a logged-in
+    ``gh``) from every picker. A config read failure fails open: nothing is hidden."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.models import normalize_provider
+
+        raw = load_config_readonly().get("disabled_providers") or []
+        if isinstance(raw, str):
+            raw = [raw]
+        return {normalize_provider(str(provider)) for provider in raw if str(provider).strip()}
+    except Exception:  # health: allow BLE001 -- a broken config must not empty the provider pickers
+        return set()
+
+
+def listed_provider_ids() -> list[str]:
+    """The listed canonical provider ids plus ``custom`` (``hermes model`` / ``/model``), minus
+    ``disabled_providers``."""
+    from hermes_cli.models import normalize_provider
+    from hermes_cli.models_catalog_static import listed_canonical_providers
+
+    hidden = disabled_providers()
+    return [pid for pid in [p.slug for p in listed_canonical_providers()] + ["custom"]
+            if normalize_provider(pid) not in hidden]
+
+
 def list_authenticated_providers(
     current_provider: str = "", current_base_url: str = "", user_providers: dict | None = None,
     custom_providers: list | None = None, *, force_fresh_nous_tier: bool = False,
@@ -1260,6 +1288,10 @@ def list_authenticated_providers(
     from hermes_cli.config import coerce_provider_id, stringify_provider_map
 
     non_blocking_catalogs = bool(non_blocking_catalogs)
+
+    # The config hide-list (``disabled_providers``) joins the caller's per-surface exclusions; this
+    # picker path does not go through ``models.list_available_providers``.
+    excluded_providers = list(set(excluded_providers or []) | disabled_providers())
 
     # Explicit refresh: drop every cached list so the calls below re-fetch live. A stale cache
     # can fall back to the curated static list when its live fetch fails, silently dropping
@@ -1314,7 +1346,13 @@ def list_authenticated_providers(
     if custom_providers and isinstance(custom_providers, list):
         _lap_custom_provider_rows(b, custom_providers)
 
-    return _finalize_picker_rows(b.results, user_providers, current_model)
+    # Rows whose slug or provider_id normalizes to an excluded id (an alias such as ``github`` for
+    # ``copilot``, or the bare ``custom`` row) are dropped even when a section did not skip them.
+    from hermes_cli.models import normalize_provider
+    results = [
+        row for row in b.results
+        if not any(normalize_provider(str(row.get(key) or "")) in b.excluded for key in ("slug", "provider_id"))]
+    return _finalize_picker_rows(results, user_providers, current_model)
 
 
 def _finalize_picker_rows(results: list, user_providers, current_model: str) -> list:
