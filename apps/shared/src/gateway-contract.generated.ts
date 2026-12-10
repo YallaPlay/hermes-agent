@@ -3819,12 +3819,20 @@ export interface SessionContextBreakdownResult {
   model: string
   context_files?: ContextFileSource[]
   prompt_cache?: PromptCacheWindow | null
+  cache?: ContextCacheStats | null
+  compaction?: ContextCompactionStats | null
 }
 export interface ContextCategory {
   color: string
   id: string
   label: string
   tokens: number
+  detail?: ContextDetailRow[]
+}
+/** One drill-down row of a category (a tool schema, a context file, a role's messages); ``tokens`` is None for an informational row (the skills count). */
+export interface ContextDetailRow {
+  label: string
+  tokens: number | null
 }
 /** One row of ``agent.context_file_sources.list_context_file_sources``. */
 export interface ContextFileSource {
@@ -3847,6 +3855,32 @@ export interface PromptCacheWindow {
   warming_off?: boolean
   tier_pending?: boolean
   learned?: string | null
+}
+/** Session-cumulative prompt-cache counters (``agent.context_breakdown._session_cache_stats``). */
+export interface ContextCacheStats {
+  read_tokens: number
+  write_tokens: number
+  uncached_input_tokens: number
+  hit_percent: number
+  api_calls: number
+}
+/** ``agent.context_breakdown._compaction_stats``: boundaries and the active failure cooldown. */
+export interface ContextCompactionStats {
+  count: number
+  events: ContextCompactionEvent[]
+  failure?: ContextCompactionFailure | null
+}
+/** One compaction boundary derived from the stored summary-handoff rows. */
+export interface ContextCompactionEvent {
+  timestamp: number | null
+  summary_tokens: number
+  messages_before: number | null
+}
+/** The active compression-failure cooldown. */
+export interface ContextCompactionFailure {
+  error: string | null
+  cooldown_until: number | null
+  remaining_seconds: number
 }
 export interface SessionCompressParams {
   session_id: string

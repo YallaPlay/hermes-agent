@@ -522,11 +522,54 @@ class SessionContextBreakdownParams(SessionParams):
     pass
 
 
+class ContextDetailRow(Result):
+    """One drill-down row of a category (a tool schema, a context file, a role's messages); ``tokens`` is
+    None for an informational row (the skills count)."""
+
+    label: str
+    tokens: int | None
+
+
 class ContextCategory(Result):
     color: str
     id: str
     label: str
     tokens: int
+    detail: list[ContextDetailRow] = []
+
+
+class ContextCacheStats(Result):
+    """Session-cumulative prompt-cache counters (``agent.context_breakdown._session_cache_stats``)."""
+
+    read_tokens: int
+    write_tokens: int
+    uncached_input_tokens: int
+    hit_percent: float
+    api_calls: int
+
+
+class ContextCompactionEvent(Result):
+    """One compaction boundary derived from the stored summary-handoff rows."""
+
+    timestamp: float | None
+    summary_tokens: int
+    messages_before: int | None
+
+
+class ContextCompactionFailure(Result):
+    """The active compression-failure cooldown."""
+
+    error: str | None
+    cooldown_until: float | None
+    remaining_seconds: int
+
+
+class ContextCompactionStats(Result):
+    """``agent.context_breakdown._compaction_stats``: boundaries and the active failure cooldown."""
+
+    count: int
+    events: list[ContextCompactionEvent]
+    failure: ContextCompactionFailure | None = None
 
 
 class ContextFileSource(Result):
@@ -576,6 +619,9 @@ class SessionContextBreakdownResult(Result):
     model: str
     context_files: list[ContextFileSource] = []
     prompt_cache: PromptCacheWindow | None = None
+    # A live agent's session prompt-cache stats and compaction history; null before any traffic / compaction.
+    cache: ContextCacheStats | None = None
+    compaction: ContextCompactionStats | None = None
 
 
 method("session.context_breakdown", params=SessionContextBreakdownParams, result=SessionContextBreakdownResult,

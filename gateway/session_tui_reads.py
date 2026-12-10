@@ -317,8 +317,9 @@ def _saved_route(row) -> tuple:
 
 def _agent_context_marks(agent) -> tuple:
     """What the breakdown reads off the agent besides the transcript: model, toolset size, window,
-    measured prompt tokens, compressions and the usage anchors."""
+    measured prompt tokens, compressions, the session's prompt-cache counters and the usage anchors."""
     comp = getattr(agent, 'context_compressor', None)
     return (getattr(agent, 'model', None), getattr(agent, 'provider', None), len(getattr(agent, 'tools', None) or ()),
             *(getattr(comp, name, None) for name in ('context_length', 'last_prompt_tokens', 'compression_count')),
+            *(getattr(agent, name, None) for name in ('session_api_calls', 'session_cache_read_tokens')),
             repr(getattr(agent, '_turn_base_usage_anchor', None)), repr(getattr(agent, '_usage_anchor', None)))

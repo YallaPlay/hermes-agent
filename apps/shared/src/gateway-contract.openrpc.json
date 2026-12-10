@@ -16607,6 +16607,41 @@
         "title": "ConnectorsListResult",
         "type": "object"
       },
+      "ContextCacheStats": {
+        "additionalProperties": false,
+        "description": "Session-cumulative prompt-cache counters (``agent.context_breakdown._session_cache_stats``).",
+        "properties": {
+          "read_tokens": {
+            "title": "Read Tokens",
+            "type": "integer"
+          },
+          "write_tokens": {
+            "title": "Write Tokens",
+            "type": "integer"
+          },
+          "uncached_input_tokens": {
+            "title": "Uncached Input Tokens",
+            "type": "integer"
+          },
+          "hit_percent": {
+            "title": "Hit Percent",
+            "type": "number"
+          },
+          "api_calls": {
+            "title": "Api Calls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "read_tokens",
+          "write_tokens",
+          "uncached_input_tokens",
+          "hit_percent",
+          "api_calls"
+        ],
+        "title": "ContextCacheStats",
+        "type": "object"
+      },
       "ContextCategory": {
         "additionalProperties": false,
         "properties": {
@@ -16625,6 +16660,14 @@
           "tokens": {
             "title": "Tokens",
             "type": "integer"
+          },
+          "detail": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ContextDetailRow"
+            },
+            "title": "Detail",
+            "type": "array"
           }
         },
         "required": [
@@ -16634,6 +16677,145 @@
           "tokens"
         ],
         "title": "ContextCategory",
+        "type": "object"
+      },
+      "ContextCompactionEvent": {
+        "additionalProperties": false,
+        "description": "One compaction boundary derived from the stored summary-handoff rows.",
+        "properties": {
+          "timestamp": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          },
+          "summary_tokens": {
+            "title": "Summary Tokens",
+            "type": "integer"
+          },
+          "messages_before": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Messages Before"
+          }
+        },
+        "required": [
+          "timestamp",
+          "summary_tokens",
+          "messages_before"
+        ],
+        "title": "ContextCompactionEvent",
+        "type": "object"
+      },
+      "ContextCompactionFailure": {
+        "additionalProperties": false,
+        "description": "The active compression-failure cooldown.",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "cooldown_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cooldown Until"
+          },
+          "remaining_seconds": {
+            "title": "Remaining Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "error",
+          "cooldown_until",
+          "remaining_seconds"
+        ],
+        "title": "ContextCompactionFailure",
+        "type": "object"
+      },
+      "ContextCompactionStats": {
+        "additionalProperties": false,
+        "description": "``agent.context_breakdown._compaction_stats``: boundaries and the active failure cooldown.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/ContextCompactionEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextCompactionFailure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "count",
+          "events"
+        ],
+        "title": "ContextCompactionStats",
+        "type": "object"
+      },
+      "ContextDetailRow": {
+        "additionalProperties": false,
+        "description": "One drill-down row of a category (a tool schema, a context file, a role's messages); ``tokens`` is\nNone for an informational row (the skills count).",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens"
+          }
+        },
+        "required": [
+          "label",
+          "tokens"
+        ],
+        "title": "ContextDetailRow",
         "type": "object"
       },
       "ContextFileSource": {
@@ -39915,6 +40097,28 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/PromptCacheWindow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "cache": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextCacheStats"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "compaction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextCompactionStats"
               },
               {
                 "type": "null"
