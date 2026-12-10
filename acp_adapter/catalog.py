@@ -23,7 +23,7 @@ def _store_scope(home):
     return profile_scope(home=Path(home))
 
 
-def read_catalog_rows(home):
+def read_catalog_rows(home, *, include_archived=False, archived_only=False):
     scope = _store_scope(home)
     if not store_exists(scope):
         return {}
@@ -33,8 +33,9 @@ def read_catalog_rows(home):
     # labels match both in SQL, before the LIMIT.
     with open_persistence_reader(scope.profile_dir) as persistence:
         expanded = SurfaceLabelReader(persistence)._expand(["acp"])
-        query = (SessionQuery(sources=("acp",)) if expanded is None
-                 else SessionQuery(sources=tuple(expanded[0]), local_created_sources=tuple(expanded[1])))
+        archive = {"include_archived": include_archived, "archived_only": archived_only}
+        query = (SessionQuery(sources=("acp",), **archive) if expanded is None
+                 else SessionQuery(sources=tuple(expanded[0]), local_created_sources=tuple(expanded[1]), **archive))
         entries = persistence.sessions.list_sessions(query, SessionWindow(limit=None))
         rows = [entry.as_list_row() for entry in entries]
         return {str(row["id"]): dict(row) for row in rows}
@@ -110,16 +111,18 @@ def _subagent_rows(home):
         return [dict(entry.as_list_row()) for entry in persistence.sessions.list_sessions(query, SessionWindow(limit=None))]
 
 
-def catalog_sessions(home, cwd=None):
+def catalog_sessions(home, cwd=None, *, include_archived=False, archived_only=False):
     """Listed editor conversations, newest first, plus the delegate children of listed ones.
     A row's ``parent_id`` names the listed conversation it nests under (a fork's or branch's
     origin, a child's delegator); a child carries ``subagent`` and ``running``; ``slack`` marks a
-    Slack-bot original."""
+    Slack-bot original. Archived conversations are listed only with ``include_archived``, and
+    only they with ``archived_only``."""
     normalized = _normalize_cwd_for_compare(cwd) if cwd else None
     owners = read_local_owners(home)
     results = {}
     logical = {}
-    for sid, row in read_catalog_rows(home).items():
+    rows = read_catalog_rows(home, include_archived=include_archived, archived_only=archived_only)
+    for sid, row in rows.items():
         # The listing projects a compressed chat's tip; the editor must hold the logical id.
         physical = sid
         sid = row.get("_lineage_root_id") or sid
@@ -136,7 +139,8 @@ def catalog_sessions(home, cwd=None):
                              row.get("preview"), row.get("last_active") or row.get("started_at"))
         parent_id = _lineage_parent(row.get("model_config"))
         # A fork copies its parent's Slack envelope; only the original is a Slack session.
-        info.update(parent_id=parent_id, slack=not parent_id and _is_slack_preview(row.get("preview")))
+        info.update(parent_id=parent_id, slack=not parent_id and _is_slack_preview(row.get("preview")),
+                    archived=bool(row.get("archived")))
         # One row per logical conversation: its most recently active segment represents it.
         held = results.get(sid)
         if held is None or _updated_at_sort_key(info.get("updated_at")) > _updated_at_sort_key(held.get("updated_at")):
@@ -162,6 +166,8 @@ def catalog_sessions(home, cwd=None):
 def session_list_meta(row):
     """``session/list`` row ``_meta.hermes`` for one catalog row."""
     meta = {}
+    if row.get("archived"):
+        meta["archived"] = True
     # Lineage: the listed session this one nests under (a fork's origin, a child's delegator).
     if row.get("parent_id"):
         meta["forkedFrom"] = row["parent_id"]

@@ -93,3 +93,21 @@ def test_gateway_list_sessions_marks_live_delegate_children_running(tmp_path):
     assert meta['live'].get('isRunning') is True
     assert 'isRunning' not in meta['ended'] and 'isRunning' not in meta['stale']
     assert 'isRunning' not in meta['parent']
+
+
+def test_gateway_list_sessions_honours_archive_filters(tmp_path):
+    """``_meta.hermes.archivedOnly`` lists the archive view; ``includeArchived`` adds archived rows
+    to the default list (the client's open-by-id search). Archived rows carry ``archived``."""
+    _seed(tmp_path)
+    with _store(tmp_path) as db:
+        db.sessions.set_archived('parent', True)
+    agent = _gateway(tmp_path)
+    default = _listed_meta(agent, str(tmp_path))
+    assert 'parent' not in default and 'child' not in default and 'fork' in default
+    archived = _listed_meta(agent, str(tmp_path), hermes={'archivedOnly': True})
+    # An archived parent brings its delegate child into the archive view with it.
+    assert set(archived) == {'parent', 'child'}
+    assert archived['parent']['archived'] is True and 'archived' not in archived['child']
+    everything = _listed_meta(agent, str(tmp_path), hermes={'includeArchived': True})
+    assert {'parent', 'child', 'fork', 'branch', 'slack'} <= set(everything)
+    assert everything['parent']['archived'] is True and 'archived' not in everything['fork']

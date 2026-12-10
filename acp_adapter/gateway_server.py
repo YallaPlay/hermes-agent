@@ -649,7 +649,11 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
     async def list_sessions(self, cursor=None, cwd=None, **kwargs):
         from acp.schema import ListSessionsResponse, SessionInfo
         from acp_adapter.catalog import catalog_sessions, session_list_meta
-        rows = await asyncio.to_thread(catalog_sessions, self._home, cwd)
+        # The archive filters ride session/list ``_meta.hermes`` (the ACP schema is fixed).
+        hermes = kwargs.get("hermes") or {}
+        rows = await asyncio.to_thread(catalog_sessions, self._home, cwd,
+                                       include_archived=bool(hermes.get("includeArchived")),
+                                       archived_only=bool(hermes.get("archivedOnly")))
         if cursor:
             index = next((i for i, row in enumerate(rows) if row["session_id"] == cursor), None)
             rows = [] if index is None else rows[index + 1:]
