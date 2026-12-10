@@ -163,6 +163,32 @@ def catalog_sessions(home, cwd=None, *, include_archived=False, archived_only=Fa
                   key=lambda row: _updated_at_sort_key(row.get("updated_at")), reverse=True)
 
 
+def group_session_families(rows):
+    """Group a recency-sorted listing into fork/subagent families: a root plus every row reachable
+    through ``parent_id`` links within the list. A row whose parent is not listed roots its own
+    family, as clients nest lineage. Families keep the order of their freshest member and members
+    keep input order, so a page cut on family boundaries never separates a parent from its
+    children."""
+    by_id = {row["session_id"]: row for row in rows}
+
+    def root_of(row):
+        seen = set()
+        while True:
+            sid = row["session_id"]
+            if sid in seen:  # lineage cycle guard
+                return sid
+            seen.add(sid)
+            parent = row.get("parent_id")
+            if not parent or parent == sid or parent not in by_id:
+                return sid
+            row = by_id[parent]
+
+    families = {}
+    for row in rows:
+        families.setdefault(root_of(row), []).append(row)
+    return list(families.values())
+
+
 def session_list_meta(row):
     """``session/list`` row ``_meta.hermes`` for one catalog row."""
     meta = {}
