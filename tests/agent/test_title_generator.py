@@ -16,6 +16,7 @@ from agent.title_generator import (
     is_titleable_user_message,
     maybe_auto_title,
     wait_for_title_upgrades,
+    _looks_like_conversational_reply,
     _title_language,
 )
 from persistence.conversation.sessions import MAX_TITLE_LENGTH, TitleSource
@@ -353,6 +354,24 @@ class TestGenerateTitle:
             "Fix login button on desktop"
         )
 
+    @pytest.mark.parametrize("reply", [
+        "I'm ready to help! However, I don't see an image attached yet. Could you please attach the image?",
+        "Sure, here's a title:",
+        "I can't see the image.",
+        "Sure, I can help with that. " + "x" * 200,
+        "What did you want to analyze?",
+        "The file you uploaded appears to be empty so nothing was analyzed.",
+    ])
+    def test_rejects_conversational_reply(self, fake_llm, reply):
+        """A titler that answers, refuses or asks back in under 12 words passes the
+        answer-shaped word bound; the session must stay on its derived title."""
+        fake_llm.push_aux(Text(reply))
+        assert generate_title("look at this screenshot") is None
+
+    def test_conversational_guard_keeps_a_plain_title(self, fake_llm):
+        fake_llm.push_aux(Text("Slack bot image attachment fix"))
+        assert generate_title("question") == "Slack bot image attachment fix"
+
     def test_invokes_failure_callback_on_exception(self, fake_llm):
         """failure_callback must fire so the user sees a warning (issue #15775)."""
         captured = []
@@ -368,6 +387,99 @@ class TestGenerateTitle:
         assert captured[0][0] == "title generation"
         assert isinstance(captured[0][1], Exception)
         assert "402" in str(captured[0][1]) and "credits exhausted" in str(captured[0][1])
+
+
+_INCIDENT_REPLY = (
+    "I'm ready to help! However, I don't see an image attached yet. "
+    "Could you please attach the image?"
+)
+
+
+class TestLooksLikeConversationalReply:
+    """Unit tests for the _looks_like_conversational_reply() predicate."""
+
+    def test_rejects_the_incident_reply_and_its_truncated_form(self):
+        assert _looks_like_conversational_reply(_INCIDENT_REPLY) is True
+        assert _looks_like_conversational_reply(_INCIDENT_REPLY[:77] + "...") is True
+
+    @pytest.mark.parametrize("candidate", [
+        "I'm ready to help with that",
+        "I\u2019m ready to help with that",  # curly apostrophe
+        "I don't see an image attached",
+        "I do not have access to that file",
+        "I can help you with the deploy",
+        "I'll take a look at the logs",
+        "I need more information about the schema",
+        "I'd be happy to help",
+        "I apologize for the confusion",
+        "Sure, here is the config",
+        "Certainly! Let's look at the data",
+        "Of course, I can do that",
+        "Happy to help with the migration",
+        "Let me check the warehouse for you",
+        "No problem, that is easy",
+        "Thank you for the clarification",
+        "As an AI, I cannot browse the web",
+        "As a language model I lack that ability",
+        "It looks like the config is missing",
+        "It seems the job never ran",
+        "Here's a summary of the changes",
+        "Here is the breakdown you asked for",
+        "Here are the top three offenders",
+        "Could you clarify which environment",
+        "Can you share the stack trace",
+        "Please provide the session id",
+        "Please attach the screenshot",
+        "Unfortunately I cannot read that file",
+        "Sorry, I can't access the database",
+        "My apologies for the delay",
+    ])
+    def test_rejects_conversational_openers(self, candidate):
+        assert _looks_like_conversational_reply(candidate) is True
+
+    @pytest.mark.parametrize("candidate", [
+        "What did you want to analyze?",
+        "Which warehouse should I query?",
+        "Snowflake cost analysis for July?",
+        "Snowflake cost analysis for July\uff1f",  # fullwidth question mark
+    ])
+    def test_rejects_trailing_question_mark(self, candidate):
+        assert _looks_like_conversational_reply(candidate) is True
+
+    def test_rejects_refusal_marker_plus_assistant_voice(self):
+        assert _looks_like_conversational_reply("Unable to proceed because I don't see the attachment") is True
+
+    def test_rejects_long_sentence_addressing_the_user(self):
+        assert _looks_like_conversational_reply(
+            "The file you uploaded appears to be empty so nothing was analyzed."
+        ) is True
+
+    @pytest.mark.parametrize("candidate", [
+        "Cannot connect to Snowflake warehouse",
+        "Fix I/O timeout in ranking service",
+        "Sorry state of the deals config",
+        "Slack bot image attachment fix",
+        "Snowflake cost analysis for July",
+        "Debugging Python Import Errors",
+        "Session title generator refusal guard",
+        "Unable-to-pay webhook retry logic",
+        "Sorry-state audit of the offer ladder",
+        "Can't-repro flake in matchmaking tests",
+        "ID mapping for player accounts",
+        "Ill-formed JSON in config loader",
+        "AI agent tool-choice quality metrics",
+        "Here-document parsing in shell tool",
+        "Friendly greeting",
+        "Snowflake\u306e\u30b3\u30b9\u30c8\u5206\u6790",
+        "Analyse des co\u00fbts Snowflake",
+        "Investigating the intermittent websocket disconnects in the realtime channel",
+    ])
+    def test_accepts_legitimate_titles(self, candidate):
+        assert _looks_like_conversational_reply(candidate) is False
+
+    def test_empty_and_whitespace_are_not_conversational(self):
+        assert _looks_like_conversational_reply("") is False
+        assert _looks_like_conversational_reply("   ") is False
 
 
 class TestAutoTitleSession:

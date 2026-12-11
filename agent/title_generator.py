@@ -606,6 +606,53 @@ def _is_answer_shaped(title: str) -> bool:
         cjk > _MAX_TITLE_CJK_CHARS and _SENTENCE_PUNCTUATION.search(text) is not None)
 
 
+# Conversational-reply guard: the short-reply half of the answer-shaped guard. A titler that answers,
+# refuses or asks back in under 12 words ("Sure, here's a title", "I can't see the image") passes the
+# word bound. Real titles are noun phrases, so every opener is anchored at the START and word-bounded:
+# "Cannot connect to Snowflake warehouse" and "Sorry state of the deals config" stay titles. The "I"
+# contractions require the apostrophe (straight or curly), or "ID mapping" and "Ill-formed JSON" match.
+_APOS = r"['\u2019]"
+_CONVERSATIONAL_OPENERS = (
+    rf"i{_APOS}m\b", rf"i{_APOS}ll\b", rf"i{_APOS}ve\b", rf"i{_APOS}d\b", r"i am\b", r"i will\b", r"i would\b",
+    rf"i don{_APOS}?t\b", r"i do not\b", r"i can\b", rf"i can{_APOS}?t\b", r"i cannot\b", r"i could\b",
+    r"i need\b", r"i see\b", r"i have\b", r"i notice\b", r"i apologize\b", r"i understand\b", rf"we{_APOS}?ll need\b",
+    r"sure\b\s*[,.!:]", r"certainly\b", r"of course\b", r"absolutely\b\s*[,.!:]", r"happy to\b", r"glad to\b",
+    r"let me\b", r"got it\b\s*[,.!:]", r"understood\b\s*[,.!:]", r"no problem\b", r"okay\b\s*[,.!:]",
+    r"ok\b\s*[,.!:]", r"thanks\b\s*[,.!:]", r"thank you\b",
+    r"as an ai\b", r"as a language model\b",
+    r"it looks like\b", r"it seems\b", r"it appears\b", rf"here{_APOS}s\b", r"here is\b", r"here are\b",
+    rf"there{_APOS}?s no\b",
+    r"could you\b", r"can you\b", r"would you\b", r"please provide\b", r"please share\b", r"please attach\b",
+    r"please let me\b", r"please clarify\b",
+    r"unfortunately\b", r"apologies\b", r"my apologies\b", r"sorry\b\s*[,.!:]",
+)
+_CONVERSATIONAL_OPENER_RE = re.compile(r"^\W*(?:" + "|".join(_CONVERSATIONAL_OPENERS) + r")", re.IGNORECASE)
+# A refusal word condemns the candidate only when it also speaks as the assistant ("Unable to proceed, I
+# don't see an attachment"), never on its own ("Cannot connect to Snowflake warehouse").
+_REFUSAL_MARKER_RE = re.compile(rf"\b(?:sorry|cannot|can{_APOS}?t|unable to|not able to|don{_APOS}?t have access)\b",
+                                re.IGNORECASE)
+_ASSISTANT_VOICE_RE = re.compile(
+    rf"\b(?:i{_APOS}m|i am|i{_APOS}ll|i{_APOS}ve|i{_APOS}d|i will|i would|i don{_APOS}?t|i do not|i can|"
+    rf"i can{_APOS}?t|i cannot|i need|i see|i have|as an ai)\b", re.IGNORECASE)
+# Long AND sentence-punctuated AND addressing the user is prose; none of the three rejects on its own.
+_SENTENCE_LENGTH_SUSPICION = 60
+_ADDRESSES_USER_RE = re.compile(r"\b(?:you|your|you'?re|we|us)\b", re.IGNORECASE)
+
+
+def _looks_like_conversational_reply(title: str) -> bool:
+    """True when the model replied to the user (opener, question, first-person refusal) instead of titling.
+    NFKC first, for the judgement only, so a fullwidth question mark reads as one."""
+    candidate = unicodedata.normalize("NFKC", title or "").strip()
+    if not candidate:
+        return False
+    if _CONVERSATIONAL_OPENER_RE.match(candidate) or candidate.endswith("?"):
+        return True
+    if _REFUSAL_MARKER_RE.search(candidate) and _ASSISTANT_VOICE_RE.search(candidate):
+        return True
+    return (len(candidate) > _SENTENCE_LENGTH_SUSPICION and candidate.endswith((".", "!"))
+            and _ADDRESSES_USER_RE.search(candidate) is not None)
+
+
 def generate_title(
     user_message: str,
     timeout: Optional[float] = None,
@@ -684,6 +731,11 @@ def generate_title(
         if title is not None and _is_answer_shaped(" ".join(raw_title.split())):
             # Answer-shaped output: reject (not truncate) so the caller retries next exchange.
             logger.debug("Rejecting answer-shaped title output (%r)", title)
+            return None
+        # A short reply passes the word bound. Judged on the pre-cut text too: _clean_title drops the
+        # trailing "." or "!" that marks prose.
+        if title is not None and _looks_like_conversational_reply(" ".join(raw_title.split()).strip("\"'")):
+            logger.debug("Rejecting conversational reply as session title: %r", title)
             return None
         # Example-echo guard: a title that parrots one of the prompt's own
         # examples back verbatim says nothing about the session — reject it so
