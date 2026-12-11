@@ -219,7 +219,38 @@ def _db_flush_row(agent, msg: dict, is_current_turn_user: bool) -> dict[str, Any
     copy_identity_fields(msg, row)
     if isinstance(msg.get(DB_ROW_SNAPSHOT), str):
         row[DB_ROW_SNAPSHOT] = msg[DB_ROW_SNAPSHOT]
+    if role == "user":
+        _attach_history_images(agent, msg, row)
     return row
+
+
+def _attach_history_images(agent, msg: dict, row: dict[str, Any]) -> None:
+    """Keep a user row's inline images displayable after reload: the stored text collapses each to
+    ``[screenshot]``, so the bytes go to the owning profile's transcript image cache and the row's
+    ``display_metadata["images"]`` names them in part order. Computed once per message (the refs ride
+    on the live dict, whose display metadata never reaches a provider); a row with no inline image,
+    or one already carrying references, is left as is."""
+    metadata = msg.get("display_metadata")
+    if isinstance(metadata, dict) and "images" in metadata:
+        return
+    content = msg.get("content")
+    if not isinstance(content, list) or not any(
+        isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES for part in content
+    ):
+        return
+    try:
+        from agent.system_prompt import _agent_home
+        from gateway.platforms.base_history_images import history_image_refs
+        # The bound profile home, else the agent's own store: a flush off the turn thread must not
+        # land in the launch profile's cache (one gateway serves many profiles).
+        refs = history_image_refs(content, home=_agent_home(agent))
+    except Exception:  # health: allow BLE001 -- a display-only side cache never fails a transcript flush
+        logger.debug("history image refs failed", exc_info=True)
+        return
+    if not refs:
+        return
+    msg["display_metadata"] = {**(metadata if isinstance(metadata, dict) else {}), "images": refs}
+    row["display_metadata"] = msg["display_metadata"]
 
 
 def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any]) -> int:

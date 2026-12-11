@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timezone, UTC
 import contextlib
 import contextvars
@@ -23,6 +24,7 @@ from acp.schema import (
     SessionCapabilities, SessionForkCapabilities, SessionInfo, SessionInfoUpdate, SessionListCapabilities,
     SessionMode, SessionModeState, SessionModelState, SessionResumeCapabilities, SetSessionConfigOptionResponse,
     SetSessionModeResponse, SetSessionModelResponse, TextContentBlock, Usage, UsageUpdate, UserMessageChunk,
+    ImageContentBlock,
 )
 
 from acp_adapter.auth import TERMINAL_SETUP_AUTH_METHOD_ID, build_auth_methods, detect_provider
@@ -185,6 +187,49 @@ def _user_history_updates(message: dict[str, Any]):
         return
     if (chunk := _history_message_chunk("user", message)) is not None:
         yield chunk
+    yield from _history_image_updates(message)
+
+
+# Per-image and per-row caps on replayed history images: the ACP frame carries base64 (4/3 the bytes).
+_MAX_HISTORY_IMAGE_BYTES = 5 * 1024 * 1024
+_MAX_HISTORY_IMAGES_BYTES = 20 * 1024 * 1024
+
+
+def _history_message_images(message: dict[str, Any]) -> list[tuple[bytes, str]]:
+    """``(bytes, mime)`` per image a persisted user row referenced, in attach order.
+
+    The stored text collapses each pasted image to ``[screenshot]``; the flush cached the bytes and
+    named them in ``display_metadata["images"]``. Expired, foreign or oversized files are skipped
+    (the text placeholder still shows), as is anything past the per-row byte budget.
+    """
+    from gateway.platforms.base_history_images import history_image_bytes
+    meta = message.get("display_metadata")
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except (ValueError, TypeError):
+            meta = None
+    refs = meta.get("images") if isinstance(meta, dict) else None
+    images: list[tuple[bytes, str]] = []
+    budget = _MAX_HISTORY_IMAGES_BYTES
+    for ref in refs if isinstance(refs, list) else ():
+        image = history_image_bytes(ref, max_bytes=min(_MAX_HISTORY_IMAGE_BYTES, budget))
+        if image is not None:
+            images.append(image)
+            budget -= len(image[0])
+    return images
+
+
+def _history_image_updates(message: dict[str, Any]):
+    """One ``user_message_chunk`` per stored image as an ACP image block: vscode-hermes's replay appends
+    each chunk to the open user bubble, so the screenshots render under the replayed text."""
+    meta = _history_chunk_meta(message, "")
+    for data, mime_type in _history_message_images(message):
+        yield UserMessageChunk(
+            session_update="user_message_chunk",
+            content=ImageContentBlock(type="image", mime_type=mime_type, data=base64.b64encode(data).decode("ascii")),
+            field_meta=meta,
+        )
 
 
 def _history_replay_updates(history: list[dict[str, Any]]):
