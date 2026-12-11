@@ -344,3 +344,6 @@ infografico/
 /pm/.lock.json.lock
 
 apps/desktop/.dist-build*
+
+# Runtime-generated artifacts (reports, sync work, exports) in the runtime checkout
+outputs/
