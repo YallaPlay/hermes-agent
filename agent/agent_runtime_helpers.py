@@ -2152,8 +2152,8 @@ def fill_empty_non_final_wire_payload(msg: dict[str, Any], *, is_final: bool) ->
 
 def _session_id_for_heal_log() -> str:
     try:
-        from hermes_logging import _session_context
-        return str(getattr(_session_context, "session_id", None) or "")
+        from hermes_logging import get_session_context
+        return str(get_session_context() or "")
     except Exception:
         return ""
 

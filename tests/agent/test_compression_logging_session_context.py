@@ -3,8 +3,8 @@
 When ``compress_context`` rotates ``agent.session_id`` it updates the
 gateway/tools session context (``gateway.session_context.set_current_session_id``,
 which moves ``HERMES_SESSION_ID`` env + ContextVar). The ``[session_id]`` tag on
-log lines comes from a SEPARATE mechanism — ``hermes_logging._session_context``
-(a threading.local read by the global LogRecord factory), set once per turn in
+log lines comes from a SEPARATE mechanism — ``hermes_logging``'s session
+ContextVar (read by the global LogRecord factory), set once per turn in
 ``conversation_loop.py``. Before the fix, the rotation block never updated it, so
 log lines emitted after a mid-turn compaction carried the STALE old id while the
 message body / session DB / gateway state carried the new one (see #34089). This
@@ -75,7 +75,7 @@ def test_logging_session_context_follows_compression_rotation(tmp_path: Path) ->
         assert agent.session_id != parent_sid
 
         # The logging context must now match the NEW id, not the stale one.
-        current = getattr(hermes_logging._session_context, "session_id", None)
+        current = hermes_logging.get_session_context()
         assert current == agent.session_id, (
             "Logging session context did not follow the compaction rotation: "
             f"log tag still {current!r}, agent.session_id is {agent.session_id!r} "

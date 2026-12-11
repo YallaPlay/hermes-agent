@@ -606,6 +606,33 @@ class TestMaybeAutoTitle:
             assert started.wait(timeout=10), "auto_title thread never ran"
             assert upgrade in tg._UPGRADE_THREADS
 
+    def test_upgrade_thread_log_lines_carry_the_turns_session_tag(self, hermes_home):
+        """The auto-title thread inherits the turn's ``[session_id]`` log tag (hermes_logging's ContextVar)."""
+        import logging
+        import threading
+
+        import hermes_logging
+        from agent import title_generator as tg
+
+        db = MagicMock()
+        db.get_session_title.return_value = None
+        seen, done = {}, threading.Event()
+
+        def _upgrade(*_a, **_k):
+            seen["tag"] = logging.getLogRecordFactory()("agent.title_generator", logging.INFO, "", 0, "m", (), None).session_tag
+            done.set()
+
+        hermes_logging.set_session_context("title-sess")
+        try:
+            with patch.object(tg, "auto_title_session", side_effect=_upgrade):
+                upgrade = maybe_auto_title(db, "title-sess", "hello", [{"role": "user", "content": "hello"}])
+                if upgrade is not None and upgrade.ident is None:
+                    tg.start_title_upgrade(upgrade)
+                assert done.wait(timeout=10), "auto_title thread never ran"
+        finally:
+            hermes_logging.clear_session_context()
+        assert seen["tag"] == " [title-sess]"
+
     @pytest.mark.parametrize(
         "main_provider, title_cfg, deferred",
         [

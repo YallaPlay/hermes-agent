@@ -8,6 +8,7 @@ with ``RedactingFormatter`` so secrets never reach disk.
 
 import atexit
 import contextlib
+import contextvars
 import copy
 import io
 import logging
@@ -100,8 +101,11 @@ if sys.platform == "win32":
 else:
     from logging.handlers import RotatingFileHandler
 
-# Thread-local per-conversation session context.
-_session_context = threading.local()
+# Per-conversation session id behind the ``[session_id]`` log tag. A ContextVar, not a
+# threading.local: every worker started through a context-copying helper (spawn_context_thread,
+# ctx_bound, _context_thread_target) inherits the turn's tag with no per-site plumbing, and the gateway
+# turn executor's fresh Context() per item keeps one turn's tag off the next turn on a reused thread.
+_session_id_var: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("hermes_log_session_id", default=None)
 
 # ``%(session_tag)s`` exists on every LogRecord via _install_session_record_factory().
 _LOG_FORMAT = "%(asctime)s %(levelname)s%(session_tag)s %(name)s: %(message)s"
@@ -251,13 +255,18 @@ def _quiet_noisy_loggers() -> None:
 
 
 def set_session_context(session_id: str) -> None:
-    """Set the session ID for the current thread."""
-    _session_context.session_id = session_id
+    """Tag log records of the current context, and of workers it spawns afterwards, with ``session_id``."""
+    _session_id_var.set(session_id)
 
 
 def clear_session_context() -> None:
-    """Clear the session ID for the current thread."""
-    _session_context.session_id = None
+    """Clear the session ID for the current context."""
+    _session_id_var.set(None)
+
+
+def get_session_context() -> Optional[str]:
+    """The session ID the current context's log records carry, or ``None``."""
+    return _session_id_var.get()
 
 
 def _install_session_record_factory() -> None:
@@ -273,7 +282,7 @@ def _install_session_record_factory() -> None:
 
     def _session_record_factory(*args, **kwargs):
         record = current_factory(*args, **kwargs)
-        sid = getattr(_session_context, "session_id", None)
+        sid = _session_id_var.get()
         record.session_tag = f" [{sid}]" if sid else ""  # type: ignore[attr-defined]
         # QueueListener formats on its own thread, after the profile-scoped
         # ContextVar is gone; keep the resolved home on the record so a

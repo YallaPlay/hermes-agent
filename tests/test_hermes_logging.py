@@ -1037,6 +1037,66 @@ class TestRolloverPreservesLogOwnership:
         assert log_path.exists()
 
 
+def _tag_on_this_thread() -> str:
+    return logging.getLogRecordFactory()("test.worker", logging.INFO, "", 0, "msg", (), None).session_tag
+
+
+class TestWorkerThreadSessionContext:
+    """The ``[session_id]`` tag is a ContextVar: workers started through the context-copying helpers carry the
+    turn's tag with no per-site plumbing, and a bare ``threading.Thread`` (empty context) stays untagged."""
+
+    def test_get_session_context_roundtrip(self):
+        hermes_logging.clear_session_context()
+        assert hermes_logging.get_session_context() is None
+        hermes_logging.set_session_context("gsc_1")
+        assert hermes_logging.get_session_context() == "gsc_1"
+
+    def test_context_copying_worker_record_is_tagged(self):
+        from agent.memory_provider import spawn_context_thread
+
+        hermes_logging.set_session_context("worker_sess")
+        captured = {}
+        t = spawn_context_thread(lambda: captured.setdefault("tag", _tag_on_this_thread()), name="tag-probe")
+        t.start()
+        t.join(5)
+        assert captured["tag"] == " [worker_sess]"
+
+    @pytest.mark.skipif(bool(getattr(sys.flags, "thread_inherit_context", 0)),
+                        reason="threads inherit the spawner's context on this interpreter")
+    def test_bare_thread_record_stays_untagged(self):
+        hermes_logging.set_session_context("worker_sess")
+        captured = {}
+        t = threading.Thread(target=lambda: captured.setdefault("tag", _tag_on_this_thread()))
+        t.start()
+        t.join(5)
+        assert captured["tag"] == ""
+
+    def test_worker_rebinding_does_not_move_the_spawners_tag(self):
+        """A worker that rebinds (compression rotating the id) changes its own copy only; the caller rebinds
+        itself explicitly (compression_facade._rebind_caller_session_context)."""
+        from agent.memory_provider import spawn_context_thread
+
+        hermes_logging.set_session_context("outer")
+        t = spawn_context_thread(lambda: hermes_logging.set_session_context("inner"), name="rebind-probe")
+        t.start()
+        t.join(5)
+        assert hermes_logging.get_session_context() == "outer"
+
+    def test_worker_line_tagged_in_agent_log(self, hermes_home):
+        from agent.memory_provider import spawn_context_thread
+
+        hermes_logging.setup_logging(hermes_home=hermes_home)
+        hermes_logging.set_session_context("spawn_sess")
+        t = spawn_context_thread(lambda: logging.getLogger("test.worker_e2e").info("emitted from worker thread"),
+                                 name="e2e-probe")
+        t.start()
+        t.join(5)
+        hermes_logging.flush_log_queue()
+        lines = [line for line in (hermes_home / "logs" / "agent.log").read_text().splitlines()
+                 if "emitted from worker thread" in line]
+        assert lines and all("[spawn_sess]" in line for line in lines)
+
+
 def test_profile_router_never_holds_its_lock_while_taking_the_logging_module_lock(hermes_home, monkeypatch):
     """T23: uvicorn's ``dictConfig`` holds ``logging._lock`` and, in ``logging.shutdown``, waits on
     every handler's lock. The QueueListener thread routing a record to a not-yet-opened profile
