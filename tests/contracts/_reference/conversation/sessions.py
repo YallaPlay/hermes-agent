@@ -327,10 +327,13 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         )
 
     def _last_active(self, scope: ProfileScope, row: Mapping[str, Any]) -> Optional[float]:
-        """The newest trusted ``_activity_stamps``, else a trusted ``started_at``; None when no cell is trusted."""
+        """The newest trusted ``_activity_stamps``, else a trusted ``started_at``; None when no cell is trusted. A branch (``_branched_from``) also counts its ``started_at``: its copied transcript keeps the parent's timestamps."""
         sid = row["session_id"]
+        started = stored_instant(row["started_at"], session_id=sid, field="started_at")
         trusted = [instant for stamp in self._activity_stamps(scope, row) if (instant := stored_instant(stamp, session_id=sid, field="last_active")) is not None]
-        return epoch(max(trusted) if trusted else stored_instant(row["started_at"], session_id=sid, field="started_at"))
+        if started is not None and trusted and parse_model_config(row["model_config"]).get("_branched_from") is not None:
+            trusted.append(started)
+        return epoch(max(trusted) if trusted else started)
 
     def _lineage_ids(self, table: dict[str, dict[str, Any]], session_id: str) -> list[str]:
         """The connected component over compression-fork edges containing ``session_id``."""

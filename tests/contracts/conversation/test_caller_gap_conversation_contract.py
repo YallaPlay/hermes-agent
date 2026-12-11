@@ -109,6 +109,30 @@ def test_last_active_is_the_freshest_trusted_stamp(backend, scope_a):
     assert last_active(SessionId("nobody")) is None
 
 
+def test_a_branch_with_a_copied_old_transcript_is_as_fresh_as_its_creation(backend, scope_a):
+    store = backend.open(scope_a)
+    last_active = store.sessions.last_active
+    _create(store, "parent")
+    _message(store, "parent", T0 + 10)
+    _create(store, "other")
+    _message(store, "other", T0 + 20)
+    # A branch copies its parent's transcript with the original timestamps (TUI branch, ACP fork).
+    _create(store, "branch", parent_session_id=SessionId("parent"), model_config={"_branched_from": "parent"})
+    _message(store, "branch", T0 + 10)
+    branch_started = store.sessions.get(SessionId("branch")).started_at
+    assert branch_started > T0 + 20
+    # CONTRACT: a branch's recency counts its started_at, so the copied old rows never date it.
+    assert last_active(SessionId("branch")) == branch_started
+    # CONTRACT: a plain row keeps the freshest of its activity and messages, even when older than its start.
+    assert last_active(SessionId("parent")) == T0 + 10
+    listed = store.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE))
+    # CONTRACT: the branch lists first, ahead of a row with a newer message than the copied transcript.
+    assert [entry.session.session_id for entry in listed][:1] == ["branch"]
+    _message(store, "branch", branch_started + 60)
+    # CONTRACT: a newer message still moves the branch past its start.
+    assert last_active(SessionId("branch")) == branch_started + 60
+
+
 def test_a_cell_outside_the_trusted_window_is_skipped(backend, scope_a):
     store = backend.open(scope_a)
     last_active = store.sessions.last_active

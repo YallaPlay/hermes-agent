@@ -159,9 +159,11 @@ def _sql_in_window(expr: str) -> str:
     return f"(SELECT _win.v FROM (SELECT {expr} AS v) _win WHERE _win.v {_SQL_IN_WINDOW})"
 
 
-def _sql_freshest_of(activity: str, session_id_expr: str, started: str) -> str:
+def _sql_freshest_of(activity: str, session_id_expr: str, started: str, model_config: str) -> str:
     """Freshest of *activity* and the latest message timestamp for *session_id_expr*, else *started*.
     Heartbeats are rate-limited (~60s) so ``last_activity_at`` can lag a newer message; never use it alone.
+    A branch or fork (``_branched_from`` in *model_config*) also counts *started*: its transcript is its
+    parent's, copied with the old timestamps, so it lists as fresh as its creation.
     Cells outside the ``coerce_epoch`` window (garbage doubles salvaged from a damaged page, TEXT) are
     skipped, fallback included, or one bad row pins the session's recency to ``5e+246`` (#91536); a
     session with no trusted cell at all is NULL."""
@@ -169,20 +171,23 @@ def _sql_freshest_of(activity: str, session_id_expr: str, started: str) -> str:
     msg_max = (f"(SELECT MAX(_act_m.timestamp) FROM messages _act_m INDEXED BY idx_messages_session"
         f" WHERE _act_m.session_id = {session_id_expr}"
         f" AND _act_m.timestamp {_SQL_IN_WINDOW})")
-    return (f"COALESCE((SELECT MAX(_act_v.v) FROM (SELECT {activity} AS v UNION ALL SELECT {msg_max}) _act_v"
+    branch_started = f"CASE WHEN {_sql_json_extract(model_config, '$._branched_from')} IS NOT NULL THEN {started} END"
+    return (f"COALESCE((SELECT MAX(_act_v.v) FROM (SELECT {activity} AS v UNION ALL SELECT {msg_max}"
+        f" UNION ALL SELECT {branch_started}) _act_v"
         f" WHERE _act_v.v {_SQL_IN_WINDOW}), {_sql_in_window(started)})")
 
 
 def _sql_session_last_active(alias: str = "s") -> str:
     """Session recency expression for a ``sessions {alias}`` row."""
-    return _sql_freshest_of(f"{alias}.last_activity_at", f"{alias}.id", f"{alias}.started_at")
+    return _sql_freshest_of(f"{alias}.last_activity_at", f"{alias}.id", f"{alias}.started_at", f"{alias}.model_config")
 
 
 def _sql_session_last_active_by_id(session_id_expr: str) -> str:
     """Same freshest-of expression keyed by a session-id SQL expression."""
     return _sql_freshest_of(
         f"(SELECT last_activity_at FROM sessions _act_s WHERE _act_s.id = {session_id_expr})", session_id_expr,
-        f"(SELECT started_at FROM sessions _act_s WHERE _act_s.id = {session_id_expr})")
+        f"(SELECT started_at FROM sessions _act_s WHERE _act_s.id = {session_id_expr})",
+        f"(SELECT model_config FROM sessions _act_s WHERE _act_s.id = {session_id_expr})")
 
 
 # Cap on user-controlled FTS5 query input before sanitizer processing.
