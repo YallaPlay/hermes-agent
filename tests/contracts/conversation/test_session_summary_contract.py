@@ -201,3 +201,24 @@ def test_summary_compact_rows_leave_the_prompt_unread(backend, scope_a):
     assert compact.session.message_count == full.session.message_count == 3 and compact.preview == full.preview
     [listed] = store_a.sessions.list_sessions(SessionQuery(), SessionWindow(limit=5), compact_rows=True)
     assert listed == compact
+
+
+def _image(url: str = "data:image/png;base64,AAAA") -> dict:
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def test_listing_preview_shows_the_text_of_a_multimodal_first_message(backend, scope_a):
+    store = backend.open(scope_a)
+    # A large image part first, so the text sits well past any fixed-size head of the stored row.
+    parts = [_image("data:image/png;base64," + "A" * 4000), {"type": "text", "text": "Look at this\nscreenshot"},
+             {"type": "text", "text": "please"}]
+    store.sessions.create(_new("with-text"))
+    store.messages.append(SessionId("with-text"), NewMessage(role="user", content=parts, timestamp=_at(1)))
+    store.sessions.create(_new("image-only"))
+    store.messages.append(SessionId("image-only"), NewMessage(role="user", content=[_image()], timestamp=_at(2)))
+    previews = {entry.session.session_id: entry.preview for entry in _listed(backend, scope_a)}
+    # CONTRACT: a multimodal first message previews as its text parts joined, never '' or the part list's repr.
+    assert previews["with-text"] == "Look at this screenshot please"
+    # CONTRACT: an image-only first message previews as the placeholder search uses.
+    assert previews["image-only"] == "[multimodal content]"
+    assert store.sessions.summary(SessionId("with-text")).preview == "Look at this screenshot please"

@@ -107,9 +107,33 @@ _PREVIEW_ELIGIBLE_SQL = (f"(COALESCE(m.display_kind, '') <> 'hidden'"
     f" AND LENGTH({_sql_trim_whitespace(_PREVIEW_MERGED_PRIOR_UNWRAPPED_SQL)}) > 0)))")
 
 
+# Multimodal content is stored ``\x00json:``-prefixed (``_encode_content``); SQLite's text functions stop at the
+# leading NUL, so the row would preview as ''. Read it as a BLOB, decode the JSON part list after the prefix and
+# join its text parts in order (an image part may come first, so no fixed-size slice); an image-only message
+# reads as the placeholder search uses. A literal string carrying the prefix is stored as a JSON string, not a
+# list, so it keeps the old path.
+_PREVIEW_MULTIMODAL_JSON_SQL = "CAST(SUBSTR(CAST(m.content AS BLOB), 7) AS TEXT)"
+
+
+_PREVIEW_MULTIMODAL_SQL = (f"(SUBSTR(CAST(m.content AS BLOB), 1, 6) = X'006a736f6e3a'"
+    f" AND json_valid({_PREVIEW_MULTIMODAL_JSON_SQL}) AND json_type({_PREVIEW_MULTIMODAL_JSON_SQL}) = 'array')")
+
+
+_PREVIEW_MULTIMODAL_PARTS_SQL = (
+    "(SELECT group_concat(_mm.t, ' ') FROM (SELECT json_extract(_mm_p.value, '$.text') AS t"
+    f" FROM json_each({_PREVIEW_MULTIMODAL_JSON_SQL}) _mm_p WHERE _mm_p.type = 'object'"
+    " AND json_extract(_mm_p.value, '$.type') = 'text' AND json_type(_mm_p.value, '$.text') = 'text'"
+    " AND json_extract(_mm_p.value, '$.text') <> '' ORDER BY _mm_p.key) _mm)")
+
+
+_PREVIEW_MULTIMODAL_TEXT_SQL = (
+    f"COALESCE(NULLIF({_sql_trim_whitespace(_PREVIEW_MULTIMODAL_PARTS_SQL)}, ''), '[multimodal content]')")
+
+
 # ``_preview_raw`` SELECT for every listing query (scaffolded rows: head + tail around SKILL_EXCERPT_JOINT).
 _PREVIEW_RAW_SELECT = (
-    f"CASE WHEN {_PREVIEW_STANDALONE_SUMMARY_SQL} THEN {_PREVIEW_FORCE_USER_REMAINDER_SQL}"
+    f"CASE WHEN {_PREVIEW_MULTIMODAL_SQL} THEN SUBSTR({_PREVIEW_MULTIMODAL_TEXT_SQL}, 1, {_PREVIEW_HEAD_CHARS})"
+    f" WHEN {_PREVIEW_STANDALONE_SUMMARY_SQL} THEN {_PREVIEW_FORCE_USER_REMAINDER_SQL}"
     f" WHEN {_PREVIEW_MERGED_SUMMARY_SQL} THEN {_PREVIEW_MERGED_PRIOR_UNWRAPPED_SQL}"
     f" WHEN {_PREVIEW_SCAFFOLDED_SQL} AND LENGTH(m.content) > {_PREVIEW_SCAFFOLD_WINDOW * 2}"
     f" THEN SUBSTR({_PREVIEW_CONTENT_SQL}, 1, {_PREVIEW_SCAFFOLD_WINDOW}) || '{SKILL_EXCERPT_JOINT}'"

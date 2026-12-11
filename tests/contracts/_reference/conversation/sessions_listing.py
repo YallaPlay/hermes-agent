@@ -75,9 +75,11 @@ def activity_or_start(row: Mapping[str, Any]) -> float:
 
 
 def _shape_preview(raw: Any) -> str:
-    """The short first-turn preview a listing shows."""
-    from ._turn_policy import skill_preview_text
+    """The short first-turn preview a listing shows; multimodal content shows its joined text parts, or the placeholder when it has none."""
+    from ._turn_policy import flatten_search_text, skill_preview_text
 
+    if isinstance(raw, list):
+        raw = flatten_search_text(raw)
     text = str(raw or "").strip()
     if not text:
         return ""
