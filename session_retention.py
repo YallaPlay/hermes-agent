@@ -204,6 +204,11 @@ def run_auto_prune_and_vacuum(
             older_than_days=retention_days, exclude_active_write_guards=True, media_root=media_root)
         after_sessions_removed(store, store_home, outcome.deleted_ids, reason="prune", sessions_dir=sessions_dir)
         result["pruned"] = pruned = outcome.count
+        # Transcript images share the session window (the 24h media sweep skips their subdir), in
+        # the store's own profile home: one gateway runs this pass for every profile it serves.
+        from gateway.platforms.base_history_images import cleanup_history_image_cache
+        if images_removed := cleanup_history_image_cache(retention_days, home=Path(store_home)):
+            logger.info("state.db auto-maintenance: removed %d expired history image(s)", images_removed)
         # Stale open-empty reconciliation before the orphan sweep: an empty row of a fire-driven
         # source holds nothing to resume, so it is deleted outright (past STALE_OPEN_EMPTY_MIN_AGE,
         # under the write guards) instead of waiting out the sweep's retention-day window while its

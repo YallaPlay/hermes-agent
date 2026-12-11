@@ -3,9 +3,10 @@
 Inbound platform media is transient, and the hourly ``cleanup_image_cache`` removes it after 24 hours.
 An image that a stored transcript row names in ``display_metadata["images"]`` is part of session
 history: a reloaded session rebuilds its bubbles from these files, so they live in the ``history/``
-subdirectory of the image cache (the flat sweep only unlinks regular files at the top level). One
-gateway serves many profiles, so writers name the owning profile's home; ``None`` means the active
-(bound) profile.
+subdirectory of the image cache (the flat sweep only unlinks regular files at the top level) and
+expire with ``sessions.retention_days`` in ``session_retention.run_auto_prune_and_vacuum``, which runs
+only when ``sessions.auto_prune`` is on. One gateway serves many profiles, so writers and the sweep
+name the owning profile's home; ``None`` means the active (bound) profile.
 """
 from __future__ import annotations
 
@@ -155,3 +156,18 @@ def history_image_bytes(ref: Any, *, max_bytes: int) -> Optional[tuple[bytes, st
     if not isinstance(mime, str) or not mime.startswith("image/"):
         mime = _MIME_BY_SUFFIX.get(path.suffix.lower(), "image/png")
     return data, mime
+
+
+def cleanup_history_image_cache(max_age_days: int, *, home: Optional[Path] = None) -> int:
+    """Delete *home*'s transcript images (None: the active profile's) not written or re-referenced
+    within *max_age_days*; returns the count removed. Never raises.
+
+    Age is the file's mtime: the content-addressed write refreshes it whenever a flushed row names
+    the same bytes again, so a file is "still referenced" while some row within the window cached it.
+    A non-positive age keeps everything: ``retention_days: 0`` prunes ended sessions at once, but a
+    live session's images must survive it.
+    """
+    from utils.files import unlink_files_older_than
+    if max_age_days <= 0:
+        return 0
+    return unlink_files_older_than(_history_image_dir(home), "img_*", max_age_days * 86400)

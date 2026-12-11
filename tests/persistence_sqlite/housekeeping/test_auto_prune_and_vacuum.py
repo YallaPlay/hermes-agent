@@ -1,5 +1,6 @@
 """Automatic prune and VACUUM on a SQLite backend store: ``session_retention.run_auto_prune_and_vacuum`` over the store's maintenance repository and its writable admin handle (the time throttles, the freelist-ratio gate, a failed VACUUM retried, transcript files of pruned sessions removed), the admin's real freelist ratio, a bounded WAL, and VACUUM leaving the WAL truncated."""
 
+import os
 import time
 from pathlib import Path
 
@@ -259,6 +260,33 @@ class TestAutoMaintenance:
         assert get_session(db, "old1") is None
         assert get_session(db, "old2") is None
         assert get_session(db, "new") is not None
+
+    def test_prune_sweeps_the_store_profiles_expired_history_images(self, store, admin, tmp_path, monkeypatch):
+        """Transcript images expire with ``retention_days`` in the STORE's profile home, never the
+        launch profile's (one gateway prunes every profile it serves). "Still referenced" is the
+        file's mtime: each flushed row naming the bytes rewrites or touches the content-addressed
+        file, so an image a row cached within the window survives."""
+        from gateway.platforms.base_history_images import cache_history_image_from_bytes
+        launch_cache = tmp_path / "launch-images"
+        monkeypatch.setattr("gateway.platforms.base.IMAGE_CACHE_DIR", launch_cache)
+        home = store.holder().db_path.parent
+        data = b"\x89PNG\r\n\x1a\n" + b"\0" * 16  # the magic-byte sniff is all the cache checks
+        expired = Path(cache_history_image_from_bytes(data, ".png", home=home))
+        fresh = Path(cache_history_image_from_bytes(data + b"\0", ".png", home=home))
+        rereferenced = Path(cache_history_image_from_bytes(data + b"\1", ".png", home=home))
+        launch = Path(cache_history_image_from_bytes(data, ".png"))
+        old = time.time() - 100 * 86400
+        for path in (expired, rereferenced, launch):
+            os.utime(path, (old, old))
+        assert cache_history_image_from_bytes(data + b"\1", ".png", home=home) == str(rereferenced)
+
+        result = _maintain(store, admin, retention_days=90)
+
+        assert result.get("error") is None
+        assert expired.parent == home / "cache" / "images" / "history"
+        assert not expired.exists()
+        assert fresh.exists() and rereferenced.exists()
+        assert launch.exists(), "the launch profile's cache is outside this store's sweep"
 
     def test_first_run_prunes_and_vacuums_when_mostly_reclaimable(self, db, store, admin):
         """Pruning the bulk of the file's pages crosses the 25% gate → VACUUM runs."""
