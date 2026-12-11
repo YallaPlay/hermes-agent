@@ -69,6 +69,22 @@ def test_context_used_never_exceeds_model_window():
                                             last_real_prompt_tokens=150_000))
     assert seeded["context_used"] <= seeded["context_max"]
 
+def test_context_usage_falls_back_to_compression_estimate_until_real_usage():
+    """After a compaction the provider reading is reset to -1; the meter shows the compressed
+    estimate until the next real usage arrives instead of going blank."""
+    from agent.context_breakdown import context_usage_fields
+
+    compressor = MagicMock(context_length=200_000, last_prompt_tokens=-1, last_real_prompt_tokens=150_000,
+                           awaiting_real_usage_after_compression=True, last_compression_rough_tokens=40_000)
+    fields = context_usage_fields(compressor)
+    assert fields["context_used"] == 40_000
+    assert fields["context_percent"] == 20
+    assert fields["context_source"] == "local_estimate"
+    assert fields["context_estimated"] is True
+
+    compressor.awaiting_real_usage_after_compression = False
+    assert context_usage_fields(compressor) == {}
+
 def test_empty_transcript_still_reports_the_conversation_category():
     """Zero conversation tokens is a measurement, not an absence (#87903).
 

@@ -141,10 +141,13 @@ def context_usage_fields(compressor: Any) -> dict[str, Any]:
     """Current occupancy only; lifetime throughput is never a context fallback."""
     used = max(0, getattr(compressor, "last_prompt_tokens", 0) or 0)
     maximum = getattr(compressor, "context_length", 0) or 0
+    source = context_display_source(compressor)
+    if not used and getattr(compressor, "awaiting_real_usage_after_compression", False):
+        used = max(0, getattr(compressor, "last_compression_rough_tokens", 0) or 0)
+        source = "local_estimate"
     if not used or not maximum:
         return {}
     used = min(used, maximum)
-    source = context_display_source(compressor)
     return {"context_used": used, "context_max": maximum,
             "context_percent": max(0, min(100, round(used / maximum * 100))),
             "context_source": source, "context_estimated": source != "provider_usage"}
