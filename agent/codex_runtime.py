@@ -936,6 +936,9 @@ class _CodexResponseAssembler:
     # An assistant answer message item was announced (output_item.added, not commentary/analysis): its text deltas
     # are real answer text even when its done event never arrives. Bare output_text deltas carry no such proof.
     saw_answer_item_added = False
+    # A cumulative message snapshot replaced its prefix (``_replaces_cumulative_snapshot``): the text deltas
+    # repeated across snapshots, so ``output_text`` comes from the surviving answer items instead.
+    collapsed_cumulative_message = False
 
     def __init__(self, *, model, on_text_delta, on_reasoning_delta, on_commentary_message, on_first_delta):
         self.model, self.on_text_delta, self.on_reasoning_delta = model, on_text_delta, on_reasoning_delta
@@ -1053,6 +1056,11 @@ class _CodexResponseAssembler:
         done_item = _event_field(event, "item")
         if done_item is None:
             return
+        if self._replaces_cumulative_snapshot(done_item):
+            # Same slot, same position: the longer snapshot supersedes the prefix it repeats.
+            self.output_items[-1] = done_item
+            self.collapsed_cumulative_message = True
+            return
         self.output_items.append(done_item)
         # Reuse the announced position when known (fresh tail sequence for unannounced items); the .done
         # event's own output_index wins over the announced one.
@@ -1096,6 +1104,21 @@ class _CodexResponseAssembler:
             if commentary_text:
                 self._safe(self.on_commentary_message, "on_commentary_message", commentary_text)
             self.commentary_text_deltas = []
+
+    def _replaces_cumulative_snapshot(self, done_item: Any) -> bool:
+        """Whether *done_item* is a cumulative snapshot of the message item just before it.
+
+        Some Responses-compatible providers (Bedrock Mantle) send each answer as growing message items
+        (``Hello``, then ``Hello world``) rather than one; kept side by side the normalizer joins them and the
+        turn repeats its own text. Only an adjacent message of the same phase whose text is a non-empty
+        prefix of this one counts, so distinct messages and anything split by a tool call stay apart."""
+        if not self.output_items or _event_field(done_item, "type", "") != "message":
+            return False
+        previous = self.output_items[-1]
+        if _event_field(previous, "type", "") != "message" or _message_phase(previous) != _message_phase(done_item):
+            return False
+        previous_text, text = _output_text_of(previous), _output_text_of(done_item)
+        return bool(previous_text) and text.startswith(previous_text)
 
     def _on_terminal(self, event: Any, event_type: str) -> bool:
         self.saw_terminal = True
@@ -1176,8 +1199,12 @@ class _CodexResponseAssembler:
         # No terminal frame AND no usable content = truncated / rejected stream.
         if not self.saw_terminal and not output:
             raise RuntimeError("Codex Responses stream did not emit a terminal response")
+        output_text = "".join(self.text_deltas)
+        if self.collapsed_cumulative_message:
+            output_text = "".join(_output_text_of(item) for item in output if _event_field(item, "type", "") == "message"
+                                  and _message_phase(item) not in ("commentary", "analysis"))
         return SimpleNamespace(
-            output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
+            output=output, output_text=output_text, usage=self.terminal_usage, status=self.terminal_status,
             id=self.terminal_response_id, model=self.model, incomplete_details=self.terminal_incomplete_details,
             error=self.terminal_error, service_tier=self.terminal_service_tier)
 
