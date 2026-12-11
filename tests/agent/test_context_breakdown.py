@@ -189,6 +189,42 @@ def test_breakdown_memory_detail_splits_memory_and_user_profile():
     assert [row["label"] for row in memory["detail"]] == ["Agent memory", "User profile"]
 
 
+def _injected_breakdown(content):
+    from agent.memory_context import build_memory_context_block
+    from agent.turn_context import compose_multimodal_context_part, compose_user_api_content
+
+    agent, parts = _make_agent()
+    agent._turn_base_usage_anchor = agent._usage_anchor = None
+    agent._last_ext_prefetch_cache = "## Mnemosyne Context\n" + "recalled fact. " * 400
+    agent._last_plugin_user_context = "plugin context " * 100
+    turn = {"role": "user", "content": content}
+    if isinstance(content, str):
+        turn["api_content"] = compose_user_api_content(content, agent._last_ext_prefetch_cache,
+                                                       agent._last_plugin_user_context)
+    else:
+        content.append({"type": "text", "text": compose_multimodal_context_part(
+            agent._last_ext_prefetch_cache, agent._last_plugin_user_context)})
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value=parts):
+        data = compute_session_context_breakdown(agent, [turn])
+    return data, build_memory_context_block(agent._last_ext_prefetch_cache), agent._last_plugin_user_context
+
+
+def test_breakdown_counts_the_turn_injections_as_memory_once():
+    """Mnemosyne's prefetch and pre_llm_call context ride the current user message; the Memory category counts
+    them and the conversation category no longer does."""
+    from agent.context_breakdown import _chars_to_tokens
+
+    for content in ("hello", [{"type": "text", "text": "hello"}]):
+        data, fenced, plugin_ctx = _injected_breakdown(content)
+        by_id = {item["id"]: item for item in data["categories"]}
+        assert [row["label"] for row in by_id["memory"]["detail"]] == [
+            "Memory provider prefetch (injected this turn)", "Plugin context (injected this turn)"]
+        assert by_id["memory"]["detail"][0]["tokens"] == _chars_to_tokens(fenced)
+        assert by_id["memory"]["tokens"] >= _chars_to_tokens(fenced) + _chars_to_tokens(plugin_ctx)
+        assert by_id["conversation"]["tokens"] < 100
+        assert data["estimated_total"] == sum(item["tokens"] for item in data["categories"])
+
+
 def test_stored_breakdown_carries_the_same_detail_rows():
     from agent.context_breakdown import stored_context_breakdown
     prompt = "identity\n<available_skills>\n  demo:\n    - hello: hi\n</available_skills>"

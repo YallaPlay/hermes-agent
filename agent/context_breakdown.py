@@ -111,6 +111,38 @@ def _memory_blocks(agent: Any) -> tuple[str, str]:
     return memory_block, user_block
 
 
+def _injected_memory_blocks(agent: Any) -> tuple[str, str]:
+    """This turn's user-message injections as sent: the fenced external-memory prefetch (Mnemosyne) and the
+    ``pre_llm_call`` plugin context, stashed by ``build_turn_context``. They reach the model only through the
+    current user message, never the system prompt."""
+    from agent.memory_context import build_memory_context_block
+    prefetch, plugin_ctx = (getattr(agent, name, "") for name in ("_last_ext_prefetch_cache", "_last_plugin_user_context"))
+    prefetch = prefetch if isinstance(prefetch, str) else ""
+    plugin_ctx = plugin_ctx if isinstance(plugin_ctx, str) else ""
+    return (build_memory_context_block(prefetch) if prefetch.strip() else ""), plugin_ctx
+
+
+def _without_injection(messages: list[dict], injection: str) -> list[dict]:
+    """*messages* with *injection* taken off the latest user message (its ``api_content`` sidecar or the text
+    part appended to list content, both composed by ``turn_context.compose_multimodal_context_part``), so the
+    Memory category does not count it a second time."""
+    if not injection:
+        return messages
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        sidecar, content = msg.get("api_content"), msg.get("content")
+        if isinstance(sidecar, str) and sidecar.endswith("\n\n" + injection):
+            stripped = {**msg, "api_content": sidecar[:-len(injection) - 2]}
+        elif isinstance(content, list) and any(isinstance(p, dict) and p.get("text") == injection for p in content):
+            stripped = {**msg, "content": [p for p in content if not (isinstance(p, dict) and p.get("text") == injection)]}
+        else:
+            return messages
+        return [*messages[:idx], stripped, *messages[idx + 1:]]
+    return messages
+
+
 def _strip_blocks(text: str, *blocks: str) -> str:
     for block in blocks:
         if block:
@@ -210,12 +242,17 @@ def _skills_detail(skills_index: str) -> list[dict[str, Any]]:
     return [{"label": f"{count} skills indexed", "tokens": None}] if count else []
 
 
-def _memory_detail(memory_block: str, user_block: str) -> list[dict[str, Any]]:
+def _memory_detail(memory_block: str, user_block: str, injected_prefetch: str = "",
+                   injected_plugin_ctx: str = "") -> list[dict[str, Any]]:
     rows = []
     if memory_block:
         rows.append({"label": "Agent memory", "tokens": _chars_to_tokens(memory_block)})
     if user_block:
         rows.append({"label": "User profile", "tokens": _chars_to_tokens(user_block)})
+    if injected_prefetch:
+        rows.append({"label": "Memory provider prefetch (injected this turn)", "tokens": _chars_to_tokens(injected_prefetch)})
+    if injected_plugin_ctx:
+        rows.append({"label": "Plugin context (injected this turn)", "tokens": _chars_to_tokens(injected_plugin_ctx)})
     return rows
 
 
@@ -340,12 +377,15 @@ def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]]
     stable = parts.get("stable", "") or ""
     skills_index = _skills_block(stable)
     memory_block, user_block = _memory_blocks(agent)
+    injected_prefetch, injected_plugin_ctx = _injected_memory_blocks(agent)
     system_prompt_text = _join(
         _strip_blocks(stable, skills_index), _strip_blocks(parts.get("volatile", "") or "", memory_block, user_block)
     )
-    breakdown = _categories(system_prompt_text, skills_index, list(getattr(agent, "tools", None) or []), messages,
-                            rules=parts.get("context", "") or "", memory=_join(memory_block, user_block),
-                            memory_detail=_memory_detail(memory_block, user_block))
+    breakdown = _categories(system_prompt_text, skills_index, list(getattr(agent, "tools", None) or []),
+                            _without_injection(messages, "\n\n".join(p for p in (injected_prefetch, injected_plugin_ctx) if p)),
+                            rules=parts.get("context", "") or "",
+                            memory=_join(memory_block, user_block, injected_prefetch, injected_plugin_ctx),
+                            memory_detail=_memory_detail(memory_block, user_block, injected_prefetch, injected_plugin_ctx))
     estimated_total = breakdown["estimated_total"]
 
     comp = getattr(agent, "context_compressor", None)

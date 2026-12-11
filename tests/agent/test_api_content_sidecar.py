@@ -275,6 +275,16 @@ class TestPrologueStamping:
         # The early persist saw the stamped sidecar (written in one insert).
         assert agent.api_content_at_persist == "hello\n\nPLUGIN-CTX"
 
+    def test_stashes_the_turn_injections_for_the_context_breakdown(self):
+        agent = _FakeAgent()
+        with patch(
+            "hermes_cli.plugins.invoke_hook",
+            return_value=[{"context": "PLUGIN-CTX"}],
+        ):
+            ctx = _build(agent)
+        assert agent._last_plugin_user_context == ctx.plugin_user_context == "PLUGIN-CTX"
+        assert agent._last_ext_prefetch_cache == ctx.ext_prefetch_cache == ""
+
     def test_no_stamp_without_injections(self):
         agent = _FakeAgent()
         with patch("hermes_cli.plugins.invoke_hook", return_value=[]):

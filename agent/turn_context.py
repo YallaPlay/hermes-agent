@@ -1409,6 +1409,9 @@ def build_turn_context(
     # A vetoed prompt never leaves the host: no external-memory prefetch, no titling call.
     ext_prefetch_cache = "" if plugin_block_message else _memory_turn_start_and_prefetch(
         agent, original_user_message, turn_author, previous_user_message)
+    # What this turn injects into its user message, for the context breakdown's Memory category.
+    agent._last_ext_prefetch_cache = ext_prefetch_cache
+    agent._last_plugin_user_context = "" if plugin_block_message else plugin_user_context
 
     # Title the session now: titling depends only on the user's ask (before any injected
     # context lands on list content), so it runs concurrently with the turn. Daemon thread,
