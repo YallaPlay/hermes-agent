@@ -233,7 +233,10 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
             selected = _enabled_from_config(config, home / "plugins", installing)
             provider = _provider_from_config(home, config, installing=installing)
             if provider and provider not in {name for name, _tree in selected}:
-                selected.append((provider, None))
+                # The tree is the provider's own dir: ``memory.provider`` names a DIRECTORY (that is how the
+                # loader finds it), while a bare name would be re-resolved by plugin identity, which misses a
+                # provider whose manifest ``name:`` differs from its dir (``mnemosyne`` → ``hermes-mnemosyne``).
+                selected.append((provider, home / "plugins" / provider))
             if selected:
                 out[home / "plugins"] = selected
     return out

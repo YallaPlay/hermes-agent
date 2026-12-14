@@ -173,6 +173,24 @@ def test_memory_provider_joins_ordered_selection(homes, enabled, provider, exist
     assert by_root[sibling / "plugins"] == ["sibling"]
 
 
+def test_memory_provider_dir_named_unlike_its_manifest_joins_members(homes):
+    """``memory.provider`` names the provider's DIRECTORY (that is how the loader finds it), while
+    ``plugins.enabled`` entries match a tree's identity (registry key + manifest ``name:``). A provider
+    whose ``plugin.yaml`` says ``name: hermes-mnemosyne`` in dir ``plugins/mnemosyne`` must still join
+    the dependency union; otherwise its packages silently leave the next generation."""
+    from pm.workspace import enabled_member_dirs
+    import hermes_yaml as yaml
+    home, _ = homes
+    provider_dir = home / "plugins" / "mnemosyne"
+    provider_dir.mkdir(parents=True)
+    (provider_dir / "__init__.py").write_text("")
+    (provider_dir / "plugin.yaml").write_text("name: hermes-mnemosyne\nversion: 1.0.0\n")
+    (provider_dir / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "1"\ndependencies = ["fixturedep>=1"]\n')
+    (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": ["other"]},
+                                                     "memory": {"provider": "mnemosyne"}}))
+    assert provider_dir in enabled_member_dirs()
+
+
 def test_member_discovery_uses_real_enabled_config(homes):
     from pm.workspace import enabled_member_dirs
     home, _ = homes
